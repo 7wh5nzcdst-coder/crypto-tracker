@@ -21,16 +21,27 @@ import numpy as np
 import pandas as pd
 
 BTC = "BTC-GBP"
-BTC_USD = "BTC-USD"
 
 
-def gbp_factor(close):
-    """What one dollar is worth in pounds, taken from the two Bitcoin prices (1 if either is missing)."""
-    if BTC in close.columns and BTC_USD in close.columns:
-        r = (close[BTC] / close[BTC_USD]).dropna()
+BTC_PAIRS = ("BTC-GBP", "BTC-USD", "BTC-EUR", "BTC-USDC")    # references, never traded
+
+
+def gbp_factor(close, quote="USD"):
+    """What one unit of `quote` is worth in pounds, from the two Bitcoin prices (1 if either is missing)."""
+    quote = "USD" if quote == "USDC" else quote          # USDC is a dollar stablecoin
+    other = f"BTC-{quote}"
+    if BTC in close.columns and other in close.columns:
+        r = (close[BTC] / close[other]).dropna()
         if len(r):
             return float(r.iloc[-1])
     return 1.0
+
+
+def gbp_rates(close):
+    """Per column: the multiplier that turns that pair's price into pounds."""
+    quotes = [str(c).rsplit("-", 1)[-1] for c in close.columns]
+    fx = {q: gbp_factor(close, q) for q in ("USD", "EUR", "USDC")}
+    return pd.Series([fx.get(q, 1.0) for q in quotes], index=close.columns)
 BAR_MIN = 5
 STAKE = 1.0                      # £ invested in each coin per trade
 
@@ -78,14 +89,13 @@ def pick_universe(close, low, high, max_flat, min_price=0.0):
                data (0 = off).
     """
     flat = (close.diff() == 0).mean() * 100
-    # the price limits are in pounds, so dollar prices are converted before comparing
-    fx = gbp_factor(close)
-    rate = pd.Series([fx if str(c).endswith("-USD") else 1.0 for c in close.columns], index=close.columns)
+    # the price limits are in pounds, so foreign-currency prices are converted before comparing
+    rate = gbp_rates(close)
     last = close.iloc[-1] * rate
     first = close.bfill().iloc[0] * rate
     return [
         c for c in close.columns
-        if low <= last[c] <= high and flat[c] <= max_flat and c not in (BTC, BTC_USD)
+        if low <= last[c] <= high and flat[c] <= max_flat and c not in BTC_PAIRS
         and (min_price <= 0 or (last[c] >= min_price and first[c] >= min_price))
     ]
 

@@ -1,5 +1,5 @@
 """
-Collect 5-minute candles for every online Coinbase GBP and USD pair and upsert them
+Collect 5-minute candles for every online Coinbase GBP and USD pair, plus EUR or USDC pairs for coins that have neither, and upsert them
 into a hosted Postgres database.
 
 Environment variables:
@@ -34,7 +34,8 @@ from sqlalchemy import create_engine, text
 API = "https://api.exchange.coinbase.com"
 GRANULARITY = 300                      # seconds = 5 minutes
 MAX_CANDLES = 290                      # API limit is 300 per request
-QUOTES = ("GBP", "USD")
+QUOTES = ("GBP", "USD")               # every pair in these
+EXTRA_QUOTES = ("EUR", "USDC")        # only for coins with no GBP or USD pair; first match wins
 INTERVAL = 0.13                        # at most ~8 requests a second (Coinbase allows 10)
 WORKERS = 8
 _lock, _next = threading.Lock(), [0.0]
@@ -109,13 +110,21 @@ def get(url, params=None):
 
 def quoted_products():
     products = get(f"{API}/products")
-    return sorted(
-        p["id"]
-        for p in products
-        if p.get("quote_currency") in QUOTES
-        and p.get("status") == "online"
-        and not p.get("trading_disabled")
-    )
+    return choose_pairs(products)
+
+
+def choose_pairs(products):
+    live = [p for p in products if p.get("status") == "online" and not p.get("trading_disabled")]
+    base = lambda p: p["id"].rsplit("-", 1)[0]
+    chosen = {p["id"] for p in live if p.get("quote_currency") in QUOTES}
+    have = {base(p) for p in live if p["id"] in chosen}
+    for quote in EXTRA_QUOTES:
+        for p in live:
+            if p.get("quote_currency") == quote and base(p) not in have:
+                chosen.add(p["id"])
+                have.add(base(p))
+    chosen |= {p["id"] for p in live if p["id"] == "BTC-EUR"}      # needed to convert EUR prices to pounds
+    return sorted(chosen)
 
 
 def iso(dt):
@@ -156,7 +165,8 @@ def main():
     start = end - timedelta(hours=LOOKBACK_HOURS)
 
     products = quoted_products()
-    print(f"{len(products)} {'/'.join(QUOTES)} products; {start:%Y-%m-%d %H:%M} to {end:%Y-%m-%d %H:%M} UTC")
+    counts = {q: sum(p.endswith("-" + q) for p in products) for q in QUOTES + EXTRA_QUOTES}
+    print(f"{len(products)} products {counts}; {start:%Y-%m-%d %H:%M} to {end:%Y-%m-%d %H:%M} UTC")
 
     def one(pid):
         candles, spread = [], None

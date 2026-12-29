@@ -17,7 +17,7 @@ from sqlalchemy import create_engine, text
 
 import auto_recommender as auto
 import retention
-from paper_trading import FOLLOW_MODES, STAKE, Params, apply_follow, by_coin, evaluate, gbp_factor, optimise, pick_universe, plan_reserve
+from paper_trading import FOLLOW_MODES, STAKE, Params, apply_follow, by_coin, evaluate, gbp_rates, optimise, pick_universe, plan_reserve
 
 st.set_page_config(page_title="Crypto 5-minute tracker", layout="wide")
 BAR_MIN = 5
@@ -52,9 +52,8 @@ def load_closes(days):
     wide = df.pivot_table(index="ts", columns="product", values="close", aggfunc="last")
     grid = pd.date_range(wide.index.min(), wide.index.max(), freq="5min")
     close = wide.reindex(grid).ffill()
-    # show dollar pairs in pounds; one rate for the whole window, so percentage moves are unchanged
-    usd = [c for c in close.columns if c.endswith("-USD")]
-    close[usd] = close[usd] * gbp_factor(close)
+    # show foreign-currency pairs in pounds; one rate for the whole window, so percentage moves are unchanged
+    close = close * gbp_rates(close)
     close.index = close.index.tz_convert("Europe/London")
     return close
 
@@ -502,7 +501,7 @@ def render_results(res):
 
 
 # ------------------------------------------------------------------ sidebar
-st.title("Crypto 5-minute tracker (GBP and USD pairs)")
+st.title("Crypto 5-minute tracker (prices in pounds)")
 
 days = st.sidebar.slider(
     "Days of raw history to load", 1, 2, 2,
