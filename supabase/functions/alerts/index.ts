@@ -100,6 +100,15 @@ async function run() {
     }
   }
 
+  // 2b. The separate Kraken job
+  const { data: kr } = await db.from("kraken_state").select("value").eq("key", "state").maybeSingle();
+  if (kr) {
+    const until = JSON.parse(kr.value).until;
+    const late = (Date.now() - new Date(until).getTime()) / 60000;
+    if (late > STALE_MIN && await once(`kraken:${until}`, subs, "Kraken collector has stopped",
+      `No new Kraken prices for ${Math.round(late)} minutes. Check the Actions tab on GitHub.`)) sent.push("kraken");
+  }
+
   // 3. Daily profit and loss summary
   const uk = Object.fromEntries(new Intl.DateTimeFormat("en-GB", {
     timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23",

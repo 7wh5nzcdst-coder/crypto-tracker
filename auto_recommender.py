@@ -311,12 +311,30 @@ def sql_loaders(engine):
         df = pd.DataFrame([tuple(r) for r in rows], columns=["product", "ts", "close"])
         df["ts"] = pd.to_datetime(df["ts"], utc=True)
         wide = df.pivot_table(index="ts", columns="product", values="close", aggfunc="last")
-        return wide.reindex(pd.date_range(wide.index.min(), wide.index.max(), freq="5min")).ffill()
+        wide = wide.reindex(pd.date_range(wide.index.min(), wide.index.max(), freq="5min")).ffill()
+        return _wait_for_kraken(engine, wide)
 
     def load_spreads(days=None):
         return sql_spread_average(engine)
 
     return load_close, load_spreads
+
+
+def _wait_for_kraken(engine, wide, max_lag="30min"):
+    """Hold back the newest bars until the Kraken job has them too, so its coins are not read as unchanged.
+
+    If Kraken is more than max_lag behind (stopped), carry on without waiting for it.
+    """
+    from sqlalchemy import text
+    try:
+        with engine.begin() as conn:
+            row = conn.execute(text("SELECT value FROM kraken_state WHERE key = 'state'")).fetchone()
+        until = _utc(json.loads(row[0])["until"])
+    except Exception:                                  # Kraken job never run
+        return wide
+    if wide.index.max() >= until and wide.index.max() - until < pd.Timedelta(max_lag):
+        return wide[wide.index < until]
+    return wide
 
 
 def _spread_totals(engine):
