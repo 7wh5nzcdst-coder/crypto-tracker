@@ -273,25 +273,15 @@ class SqlAutoStore:
         return pd.DataFrame([tuple(r) for r in rows], columns=TRADE_COLS)
 
     def add_equity(self, run, points):
+        rows = [{"r": run, "t": ts, "e": float(eq), "o": int(n_open)} for ts, eq, n_open in points]
+        if not rows:
+            return
         with self.engine.begin() as conn:
-            for ts, eq, n_open in points:
-                conn.execute(
-                    self.text("INSERT INTO auto_equity (run, ts, equity, open_positions) VALUES (:r, :t, :e, :o) "
-                              "ON CONFLICT (run, ts) DO UPDATE SET equity = EXCLUDED.equity, open_positions = EXCLUDED.open_positions"),
-                    {"r": run, "t": ts, "e": float(eq), "o": int(n_open)},
-                )
+            conn.execute(
+                self.text("INSERT INTO auto_equity (run, ts, equity, open_positions) VALUES (:r, :t, :e, :o) "
+                          "ON CONFLICT (run, ts) DO UPDATE SET equity = EXCLUDED.equity, open_positions = EXCLUDED.open_positions"),
+                rows)
 
-    def equity(self, run):
-        with self.engine.begin() as conn:
-            rows = conn.execute(
-                self.text("SELECT ts, equity, open_positions FROM auto_equity WHERE run = :r ORDER BY ts"), {"r": run}
-            ).fetchall()
-        df = pd.DataFrame([tuple(r) for r in rows], columns=["ts", "equity", "open_positions"])
-        df["ts"] = pd.to_datetime(df["ts"], utc=True)
-        return df
-
-
-# ------------------------------------------------------------------- data loaders
 def sql_loaders(engine):
     """(load_close, load_spreads) reading the raw 48-hour tables and the permanent summaries."""
     from sqlalchemy import text

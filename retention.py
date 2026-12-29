@@ -278,17 +278,19 @@ class SqlStore:
         cols = ["product", "hour", "candles", "open", "high", "low", "close", "volume", "up_bars", "down_bars",
                 "flat_bars", "max_up_streak", "ret_pct", "avg_spread_pct", "spread_samples"]
         with self.engine.begin() as conn:
-            for r in hourly_rows:
+            if hourly_rows:                     # one batched statement, not one round trip per row
                 conn.execute(t("INSERT INTO crypto_hourly (" + ", ".join(cols) + ") VALUES (" + ", ".join(":" + c for c in cols)
-                               + ") ON CONFLICT (product, hour) DO UPDATE SET " + ", ".join(f"{c} = EXCLUDED.{c}" for c in cols[2:])), r)
-            for (k, g, b, band), v in stats_delta.items():
+                               + ") ON CONFLICT (product, hour) DO UPDATE SET " + ", ".join(f"{c} = EXCLUDED.{c}" for c in cols[2:])),
+                             list(hourly_rows))
+            stats = [{"k": k, "g": g, "b": b, "band": band, "n": v[0], "u": v[1], "f": v[2], "sn": v[3], "nf": v[4], "sf": v[5]}
+                     for (k, g, b, band), v in stats_delta.items()]
+            if stats:
                 conn.execute(t(
                     "INSERT INTO streak_stats (k, gbucket, btc, band, n, ups, flats, sum_next, n_further, sum_further) "
                     "VALUES (:k, :g, :b, :band, :n, :u, :f, :sn, :nf, :sf) ON CONFLICT (k, gbucket, btc, band) DO UPDATE SET "
                     "n = streak_stats.n + EXCLUDED.n, ups = streak_stats.ups + EXCLUDED.ups, flats = streak_stats.flats + EXCLUDED.flats, "
                     "sum_next = streak_stats.sum_next + EXCLUDED.sum_next, n_further = streak_stats.n_further + EXCLUDED.n_further, "
-                    "sum_further = streak_stats.sum_further + EXCLUDED.sum_further"),
-                    {"k": k, "g": g, "b": b, "band": band, "n": v[0], "u": v[1], "f": v[2], "sn": v[3], "nf": v[4], "sf": v[5]})
+                    "sum_further = streak_stats.sum_further + EXCLUDED.sum_further"), stats)
             conn.execute(t("INSERT INTO retention_state (key, value) VALUES ('state', :v) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"),
                          {"v": json.dumps({"watermark": watermark, "carry": carry})})
             pb = pd.Timestamp(prune_before).isoformat()

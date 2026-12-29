@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       lookback_hours:
-        description: "Hours to fetch (use 720 once to backfill ~30 days)"
+        description: "Hours to fetch (use 48 once to fill the 48-hour window)"
         default: "2"
 
 concurrency:
@@ -17,7 +17,7 @@ concurrency:
 jobs:
   fetch:
     runs-on: ubuntu-latest
-    timeout-minutes: 45   # a 30-day backfill takes about 20 minutes
+    timeout-minutes: 45   # a normal run takes a few minutes
     steps:
       # Needs these files in the repo root: crypto_to_db.py, pipeline.py, auto_recommender.py,
       # retention.py, paper_trading.py

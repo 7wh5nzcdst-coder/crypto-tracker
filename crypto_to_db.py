@@ -1,11 +1,11 @@
 """
-Collect 5-minute candles for every online Coinbase GBP pair and upsert them
+Collect 5-minute candles for every online Coinbase GBP and USD pair and upsert them
 into a hosted Postgres database.
 
 Environment variables:
     DATABASE_URL     postgresql://user:password@host:5432/dbname   (required)
     LOOKBACK_HOURS   how far back to fetch each run (default 2).
-                     Set to e.g. 720 once to backfill ~30 days, then unset.
+                     Set to 48 once to fill the 48-hour raw window, then unset.
 
 No Coinbase API key is needed (public endpoints).
 Candle format from Coinbase: [time, low, high, open, close, volume].
@@ -16,14 +16,16 @@ Each run also records the best bid and ask for every coin (crypto_spread table).
 
 After collecting, pipeline.post_collect() advances the automatic recommender and rolls
 raw data older than 48 hours into permanent summaries (then deletes it). Backfills
-(LOOKBACK_HOURS=720) are fine: the older part is summarised on the same run. Set
+(LOOKBACK_HOURS=48) are fine: the older part is summarised on the same run. Set
 POST_COLLECT=0 to skip that step.
 The paper-trading tab averages these to estimate the cost of buying then selling.
 """
 
 import json
 import os
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 import requests
@@ -32,8 +34,10 @@ from sqlalchemy import create_engine, text
 API = "https://api.exchange.coinbase.com"
 GRANULARITY = 300                      # seconds = 5 minutes
 MAX_CANDLES = 290                      # API limit is 300 per request
-QUOTE = "GBP"
-PAUSE = 0.35                           # seconds between requests (~3 per second)
+QUOTES = ("GBP", "USD")
+INTERVAL = 0.13                        # at most ~8 requests a second (Coinbase allows 10)
+WORKERS = 8
+_lock, _next = threading.Lock(), [0.0]
 LOOKBACK_HOURS = float(os.environ.get("LOOKBACK_HOURS", "2"))
 
 CREATE_SQL = """
@@ -77,8 +81,18 @@ ON CONFLICT (product, ts) DO UPDATE SET
 """
 
 
+def throttle():
+    """Share one request budget between all the download threads."""
+    with _lock:
+        wait = _next[0] - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        _next[0] = time.monotonic() + INTERVAL
+
+
 def get(url, params=None):
     for attempt in range(6):
+        throttle()
         r = requests.get(
             url,
             params=params,
@@ -93,12 +107,12 @@ def get(url, params=None):
     raise RuntimeError(f"Rate limited too many times: {url}")
 
 
-def gbp_products():
+def quoted_products():
     products = get(f"{API}/products")
     return sorted(
         p["id"]
         for p in products
-        if p.get("quote_currency") == QUOTE
+        if p.get("quote_currency") in QUOTES
         and p.get("status") == "online"
         and not p.get("trading_disabled")
     )
@@ -120,7 +134,6 @@ def fetch_candles(product, start, end):
         )
         rows.extend(data)
         cur = nxt
-        time.sleep(PAUSE)
     return rows
 
 
@@ -142,46 +155,46 @@ def main():
     end = datetime.fromtimestamp(end_ts, timezone.utc)
     start = end - timedelta(hours=LOOKBACK_HOURS)
 
-    products = gbp_products()
-    print(f"{len(products)} GBP products; {start:%Y-%m-%d %H:%M} to {end:%Y-%m-%d %H:%M} UTC")
+    products = quoted_products()
+    print(f"{len(products)} {'/'.join(QUOTES)} products; {start:%Y-%m-%d %H:%M} to {end:%Y-%m-%d %H:%M} UTC")
 
-    records = {}
-    spread_rows = []
-    for i, pid in enumerate(products, 1):
+    def one(pid):
+        candles, spread = [], None
         try:
             for t, low, high, op, close, vol in fetch_candles(pid, start, end):
-                if t >= end_ts or t < start.timestamp():
-                    continue
-                records[(pid, t)] = {
-                    "product": pid,
-                    "ts": datetime.fromtimestamp(t, timezone.utc),
-                    "open": op, "high": high, "low": low,
-                    "close": close, "volume": vol,
-                }
+                if start.timestamp() <= t < end_ts:
+                    candles.append({
+                        "product": pid, "ts": datetime.fromtimestamp(t, timezone.utc),
+                        "open": op, "high": high, "low": low, "close": close, "volume": vol,
+                    })
         except Exception as exc:               # keep going if one coin fails
             print(f"  skipped {pid}: {exc}")
         try:                                   # best bid / ask right now
             tk = get(f"{API}/products/{pid}/ticker")
             bid, ask = float(tk["bid"]), float(tk["ask"])
             if bid > 0 and ask >= bid:
-                spread_rows.append(
-                    {
-                        "product": pid, "ts": end, "bid": bid, "ask": ask,
-                        "spread_pct": (ask - bid) / ((ask + bid) / 2) * 100,
-                    }
-                )
+                spread = {"product": pid, "ts": end, "bid": bid, "ask": ask,
+                          "spread_pct": (ask - bid) / ((ask + bid) / 2) * 100}
         except Exception as exc:
             print(f"  no spread for {pid}: {exc}")
-        time.sleep(PAUSE)
-        if i % 25 == 0:
-            print(f"  {i}/{len(products)} done")
+        return candles, spread
+
+    records, spread_rows = {}, []
+    with ThreadPoolExecutor(WORKERS) as pool:
+        for i, (candles, spread) in enumerate(pool.map(one, products), 1):
+            records.update({(r["product"], r["ts"]): r for r in candles})
+            if spread:
+                spread_rows.append(spread)
+            if i % 50 == 0:
+                print(f"  {i}/{len(products)} done")
 
     rows = list(records.values())
     if not rows:
         print("No candles returned.")
         return
 
-    engine = create_engine(os.environ["DATABASE_URL"])
+    engine = create_engine(os.environ["DATABASE_URL"],
+                           executemany_mode="values_plus_batch", executemany_batch_page_size=500)
     wm = summarised_until(engine)
     if wm is not None:                         # older bars were already summarised and deleted
         before = len(rows)

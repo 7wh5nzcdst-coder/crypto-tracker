@@ -21,6 +21,16 @@ import numpy as np
 import pandas as pd
 
 BTC = "BTC-GBP"
+BTC_USD = "BTC-USD"
+
+
+def gbp_factor(close):
+    """What one dollar is worth in pounds, taken from the two Bitcoin prices (1 if either is missing)."""
+    if BTC in close.columns and BTC_USD in close.columns:
+        r = (close[BTC] / close[BTC_USD]).dropna()
+        if len(r):
+            return float(r.iloc[-1])
+    return 1.0
 BAR_MIN = 5
 STAKE = 1.0                      # £ invested in each coin per trade
 
@@ -68,11 +78,14 @@ def pick_universe(close, low, high, max_flat, min_price=0.0):
                data (0 = off).
     """
     flat = (close.diff() == 0).mean() * 100
-    last = close.iloc[-1]
-    first = close.bfill().iloc[0]
+    # the price limits are in pounds, so dollar prices are converted before comparing
+    fx = gbp_factor(close)
+    rate = pd.Series([fx if str(c).endswith("-USD") else 1.0 for c in close.columns], index=close.columns)
+    last = close.iloc[-1] * rate
+    first = close.bfill().iloc[0] * rate
     return [
         c for c in close.columns
-        if low <= last[c] <= high and flat[c] <= max_flat and c != BTC
+        if low <= last[c] <= high and flat[c] <= max_flat and c not in (BTC, BTC_USD)
         and (min_price <= 0 or (last[c] >= min_price and first[c] >= min_price))
     ]
 
