@@ -282,6 +282,17 @@ class SqlAutoStore:
                           "ON CONFLICT (run, ts) DO UPDATE SET equity = EXCLUDED.equity, open_positions = EXCLUDED.open_positions"),
                 rows)
 
+    def equity(self, run):
+        with self.engine.begin() as conn:
+            rows = conn.execute(
+                self.text("SELECT ts, equity, open_positions FROM auto_equity WHERE run = :r ORDER BY ts"), {"r": run}
+            ).fetchall()
+        df = pd.DataFrame([tuple(r) for r in rows], columns=["ts", "equity", "open_positions"])
+        df["ts"] = pd.to_datetime(df["ts"], utc=True)
+        return df
+
+
+# ------------------------------------------------------------------- data loaders
 def sql_loaders(engine):
     """(load_close, load_spreads) reading the raw 48-hour tables and the permanent summaries."""
     from sqlalchemy import text
