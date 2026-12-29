@@ -1,0 +1,32 @@
+# Add DATABASE_URL under Settings > Secrets and variables > Actions.
+name: Crypto 5-minute candles
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"      # GitHub's minimum; runs are often a few minutes late
+  workflow_dispatch:
+    inputs:
+      lookback_hours:
+        description: "Hours to fetch (use 720 once to backfill ~30 days)"
+        default: "2"
+
+concurrency:
+  group: crypto-5m
+  cancel-in-progress: false
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45   # a 30-day backfill takes about 20 minutes
+    steps:
+      # Needs these files in the repo root: crypto_to_db.py, pipeline.py, auto_recommender.py,
+      # retention.py, paper_trading.py
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests sqlalchemy psycopg2-binary pandas numpy
+      - run: python crypto_to_db.py
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          LOOKBACK_HOURS: ${{ github.event.inputs.lookback_hours || '2' }}

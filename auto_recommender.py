@@ -1,0 +1,651 @@
+"""
+Automatic recommender. Run `python auto_recommender.py` after every data collection.
+
+Each run:
+  1. If a re-tune is due, searches the last 48 hours of 5-minute data for the thresholds
+     most likely to end in a net profit after spread (see paper_trading.optimise), and
+     switches to them only if they are clearly better than the ones in use.
+     If nothing holds up on the unseen test slice, it stands aside (no new buys).
+  2. Advances a funded virtual account over the new bars, using whichever thresholds
+     are in force. Trades and equity are stored permanently, because raw bars older
+     than 48 hours are deleted.
+  3. Checks the abort rule: if the reserve falls below a set percent, it stops (and, if
+     you choose, sells everything).
+
+Manual overrides: pause / resume, abort now, restart, lock your own parameters, change
+the re-tune interval, abort threshold and more. Everything is logged to auto_events.
+"""
+
+import json
+import math
+import os
+
+import numpy as np
+import pandas as pd
+
+from paper_trading import (
+    SPACE, Params, advance_account, apply_follow, new_account, optimise, pick_universe, score_params,
+)
+
+DEFAULTS = {
+    "status": "stopped",             # running | paused | buying_stopped | aborted | stopped
+    "started_at": None, "run_id": 0,
+    "reserve": 100.0,
+    "slots": 0,                      # coins held at once; 0 = work it out from the first recommendation
+    "slots_resolved": 0,
+    "slots_margin_pct": 10.0,        # extra slots on top of the expected peak
+    "retune_every_hours": 24.0,
+    "train_share": 70, "min_trades": 30, "require_positive": True, "effort": 400,
+    "require_significant": True,     # average return must be above zero even at the pessimistic end of its 95% range
+    "min_test_trades": 20,           # trades needed on the unseen test slice for a recommendation to count
+    "entry_delay": 1, "fee_pct": 0.0, "default_spread_pct": 0.5,
+    "follow_mode": "all",            # all | only | except: which coins the recommender looks at
+    "follow_coins": [],              # the coins picked for "only" or "except"
+    "min_price": 0.00001, "low": 0.0005, "high": 10.0, "max_flat": 40,
+    "min_improvement_pts": 2.0,      # a new set of thresholds must beat the current ones by this much
+    "no_edge_action": "stand_aside", # stand_aside | keep (when no recommendation holds up)
+    "blend_on": True,                # fold each new recommendation into a running weighted blend (see blend_update)
+    "blend_max_n": 30,               # n stops rising here, so each new recommendation keeps at least 1/(max+1) of the weight; 0 = no limit
+    "blend": None,                   # {"n": recommendations so far, "vals": blended numbers, "votes": weight per Bitcoin setting}
+    # two separate rules, each measured against the starting reserve ("start") or the highest reserve reached ("peak"); 0 = off
+    "stop_buy_pct": 90.0,            # stop buying if equity falls below this %; open positions keep running to their own exits
+    "stop_buy_basis": "start",
+    "sell_all_pct": 80.0,            # sell everything and stop if equity falls below this %
+    "sell_all_basis": "start",
+    "abort_ts": None, "abort_reason": "",
+    "buy_stop_ts": None, "buy_stop_reason": "",
+    "lock_params": False, "manual_params": None, "manual_pending": False,
+    "force_retune": False, "last_retune_at": None,
+    "universe": [], "last_suggestion": None,
+}
+
+
+# ------------------------------------------------------------- weighting of recommendations
+_BLEND_NUM = [k for k in SPACE if k != "btc_filter"]
+_BLEND_INT = ("min_streak", "exit_after_non_rises", "max_hold")
+
+
+def blend_span_text(max_n, retune_every_hours):
+    """What a cap on n equals in time: max_n re-tunes at one re-tune every retune_every_hours."""
+    if not max_n:
+        return "no limit, so the blend keeps averaging every recommendation ever made"
+    hours = max_n * float(retune_every_hours)
+    span = f"{hours:g} hours" if hours < 48 else f"{hours / 24:.1f} days".replace(".0 days", " days")
+    return f"{max_n} re-tunes x {float(retune_every_hours):g} h = {span}"
+
+
+def blend_update(state, new_vals, max_n=0):
+    """Fold one new recommendation into the running blend.
+
+    With n recommendations already counted, the blend becomes
+        old x n/(n+1)  +  new x 1/(n+1)
+    and n goes up by one. The first recommendation has n = 0, so it is taken as it is;
+    the second counts 1/2 old and 1/2 new, the third 2/3 and 1/3, and so on, which is a
+    plain average of every recommendation so far. The Bitcoin setting is a category, so each
+    option keeps a weight that is blended the same way and the heaviest one wins.
+    """
+    st = state or {"n": 0, "vals": {}, "votes": {}}
+    n = int(st["n"])
+    if max_n and n > max_n:
+        n = int(max_n)                                  # the cap was lowered after n had grown past it
+    w_old, w_new = n / (n + 1), 1 / (n + 1)
+    vals = {k: (float(st["vals"][k]) * w_old + float(new_vals[k]) * w_new) if n and k in st["vals"] else float(new_vals[k])
+            for k in _BLEND_NUM}
+    votes = {c: float(st.get("votes", {}).get(c, 0.0)) * w_old + (w_new if new_vals["btc_filter"] == c else 0.0)
+             for c in SPACE["btc_filter"]}
+    n_next = min(n + 1, int(max_n)) if max_n else n + 1  # at the cap n stays put: old x max/(max+1) + new x 1/(max+1)
+    return {"n": n_next, "count": int(st.get("count", st["n"])) + 1, "vals": vals, "votes": votes}
+
+
+def blend_params(state):
+    """The blend as usable thresholds: whole numbers where a count is needed, Bitcoin setting = heaviest vote."""
+    v = state["vals"]
+    out = {k: (int(round(v[k])) if k in _BLEND_INT else round(float(v[k]), 4)) for k in _BLEND_NUM}
+    out["min_streak"], out["max_hold"] = max(1, out["min_streak"]), max(1, out["max_hold"])
+    out["btc_filter"] = max(SPACE["btc_filter"], key=lambda c: state["votes"][c])   # a tie goes to the earlier option ("any" first)
+    return out
+
+
+def abort_rules(s):
+    """(stop_buy_pct, stop_buy_basis, sell_all_pct, sell_all_basis) for a stored settings dict.
+
+    Runs started before the two rules were separated hold one rule (abort_floor_pct /
+    abort_basis / abort_action); it is read as a sell-everything rule, or as a
+    stop-buying rule if its action was stop_new.
+    """
+    if "stop_buy_pct" in s or "sell_all_pct" in s:
+        return (float(s.get("stop_buy_pct", 0) or 0), s.get("stop_buy_basis", "start"),
+                float(s.get("sell_all_pct", 0) or 0), s.get("sell_all_basis", "start"))
+    pct, basis = float(s.get("abort_floor_pct", 0) or 0), s.get("abort_basis", "start")
+    if s.get("abort_action", "close_all") == "stop_new":
+        return pct, basis, 0.0, "start"
+    return 0.0, "start", pct, basis
+
+
+def _utc(x=None):
+    x = pd.Timestamp.now(tz="UTC") if x is None else pd.Timestamp(x)
+    return x.tz_localize("UTC") if x.tzinfo is None else x.tz_convert("UTC")
+
+
+def _iso(x=None):
+    return _utc(x).isoformat()
+
+
+def _py(v):
+    if isinstance(v, dict):
+        return {k: _py(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_py(x) for x in v]
+    if isinstance(v, (np.integer,)):
+        return int(v)
+    if isinstance(v, (np.floating,)):
+        return None if np.isnan(v) else float(v)
+    if isinstance(v, (np.bool_,)):
+        return bool(v)
+    if isinstance(v, float) and math.isnan(v):
+        return None
+    return v
+
+
+TRADE_COLS = ["coin", "entry_ts", "exit_ts", "entry_px", "exit_px", "stake", "gross_pct", "spread_pct",
+              "net_pct", "pnl_gbp", "reason", "source", "streak", "signal_gain_pct"]
+
+
+# --------------------------------------------------------------------------- stores
+class MemoryAutoStore:
+    """In-memory store with the same interface as SqlAutoStore (used for tests)."""
+
+    def __init__(self):
+        self.settings, self.account, self._events, self._trades, self._equity = None, None, [], {}, {}
+
+    def get_settings(self):
+        return None if self.settings is None else json.loads(json.dumps(self.settings))
+
+    def put_settings(self, s):
+        self.settings = json.loads(json.dumps(_py(s)))
+
+    def get_account(self):
+        return None if self.account is None else json.loads(json.dumps(self.account))
+
+    def put_account(self, a):
+        self.account = None if a is None else json.loads(json.dumps(_py(a)))
+
+    def add_event(self, kind, payload, ts=None):
+        self._events.append({"n": len(self._events) + 1, "ts": _iso(ts), "kind": kind, "payload": json.loads(json.dumps(_py(payload)))})
+
+    def events(self):
+        return [dict(e) for e in self._events]
+
+    def add_trades(self, run, trades):
+        for t in trades:
+            self._trades.setdefault((run, t["coin"], t["entry_ts"]), _py(t))
+
+    def trades(self, run):
+        rows = [v for k, v in self._trades.items() if k[0] == run]
+        return pd.DataFrame(rows, columns=TRADE_COLS) if rows else pd.DataFrame(columns=TRADE_COLS)
+
+    def add_equity(self, run, points):
+        for ts, eq, n_open in points:
+            self._equity[(run, ts)] = (eq, n_open)
+
+    def equity(self, run):
+        rows = sorted((k[1], v[0], v[1]) for k, v in self._equity.items() if k[0] == run)
+        df = pd.DataFrame(rows, columns=["ts", "equity", "open_positions"])
+        df["ts"] = pd.to_datetime(df["ts"], utc=True)
+        return df
+
+
+class SqlAutoStore:
+    """Postgres (or SQLite) store. Timestamps are kept as ISO text so both behave the same."""
+
+    def __init__(self, engine):
+        from sqlalchemy import text
+        self.engine, self.text = engine, text
+        ddl = [
+            "CREATE TABLE IF NOT EXISTS auto_settings (key TEXT PRIMARY KEY, value TEXT)",
+            "CREATE TABLE IF NOT EXISTS auto_events (n INTEGER, ts TEXT, kind TEXT, payload TEXT)",
+            "CREATE TABLE IF NOT EXISTS auto_trades (run INTEGER, coin TEXT, entry_ts TEXT, exit_ts TEXT, "
+            "entry_px DOUBLE PRECISION, exit_px DOUBLE PRECISION, stake DOUBLE PRECISION, gross_pct DOUBLE PRECISION, "
+            "spread_pct DOUBLE PRECISION, net_pct DOUBLE PRECISION, pnl_gbp DOUBLE PRECISION, reason TEXT, source TEXT, "
+            "streak INTEGER, signal_gain_pct DOUBLE PRECISION, PRIMARY KEY (run, coin, entry_ts))",
+            "CREATE TABLE IF NOT EXISTS auto_equity (run INTEGER, ts TEXT, equity DOUBLE PRECISION, "
+            "open_positions INTEGER, PRIMARY KEY (run, ts))",
+        ]
+        with engine.begin() as conn:
+            for d in ddl:
+                conn.execute(text(d))
+
+    def _get(self, key):
+        with self.engine.begin() as conn:
+            row = conn.execute(self.text("SELECT value FROM auto_settings WHERE key = :k"), {"k": key}).fetchone()
+        return None if row is None else json.loads(row[0])
+
+    def _put(self, key, value):
+        with self.engine.begin() as conn:
+            if value is None:
+                conn.execute(self.text("DELETE FROM auto_settings WHERE key = :k"), {"k": key})
+            else:
+                conn.execute(
+                    self.text("INSERT INTO auto_settings (key, value) VALUES (:k, :v) "
+                              "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"),
+                    {"k": key, "v": json.dumps(_py(value))},
+                )
+
+    def get_settings(self):
+        return self._get("settings")
+
+    def put_settings(self, s):
+        self._put("settings", s)
+
+    def get_account(self):
+        return self._get("account")
+
+    def put_account(self, a):
+        self._put("account", a)
+
+    def add_event(self, kind, payload, ts=None):
+        with self.engine.begin() as conn:
+            conn.execute(
+                self.text("INSERT INTO auto_events (n, ts, kind, payload) "
+                          "SELECT COALESCE(MAX(n), 0) + 1, :ts, :kind, :payload FROM auto_events"),
+                {"ts": _iso(ts), "kind": kind, "payload": json.dumps(_py(payload))},
+            )
+
+    def events(self):
+        with self.engine.begin() as conn:
+            rows = conn.execute(self.text("SELECT n, ts, kind, payload FROM auto_events ORDER BY n")).fetchall()
+        return [{"n": r[0], "ts": r[1], "kind": r[2], "payload": json.loads(r[3])} for r in rows]
+
+    def add_trades(self, run, trades):
+        with self.engine.begin() as conn:
+            for t in trades:
+                conn.execute(
+                    self.text("INSERT INTO auto_trades (run, " + ", ".join(TRADE_COLS) + ") VALUES (:run, "
+                              + ", ".join(":" + c for c in TRADE_COLS) + ") ON CONFLICT (run, coin, entry_ts) DO NOTHING"),
+                    {"run": run, **_py({c: t.get(c) for c in TRADE_COLS})},
+                )
+
+    def trades(self, run):
+        with self.engine.begin() as conn:
+            rows = conn.execute(
+                self.text("SELECT " + ", ".join(TRADE_COLS) + " FROM auto_trades WHERE run = :r ORDER BY exit_ts"), {"r": run}
+            ).fetchall()
+        return pd.DataFrame([tuple(r) for r in rows], columns=TRADE_COLS)
+
+    def add_equity(self, run, points):
+        with self.engine.begin() as conn:
+            for ts, eq, n_open in points:
+                conn.execute(
+                    self.text("INSERT INTO auto_equity (run, ts, equity, open_positions) VALUES (:r, :t, :e, :o) "
+                              "ON CONFLICT (run, ts) DO UPDATE SET equity = EXCLUDED.equity, open_positions = EXCLUDED.open_positions"),
+                    {"r": run, "t": ts, "e": float(eq), "o": int(n_open)},
+                )
+
+    def equity(self, run):
+        with self.engine.begin() as conn:
+            rows = conn.execute(
+                self.text("SELECT ts, equity, open_positions FROM auto_equity WHERE run = :r ORDER BY ts"), {"r": run}
+            ).fetchall()
+        df = pd.DataFrame([tuple(r) for r in rows], columns=["ts", "equity", "open_positions"])
+        df["ts"] = pd.to_datetime(df["ts"], utc=True)
+        return df
+
+
+# ------------------------------------------------------------------- data loaders
+def sql_loaders(engine):
+    """(load_close, load_spreads) reading the raw 48-hour tables and the permanent summaries."""
+    from sqlalchemy import text
+
+    def load_close(days=None, since=None):
+        cutoff = None
+        if since is not None:
+            cutoff = _iso(since)
+        elif days is not None:
+            cutoff = _iso(_utc() - pd.Timedelta(days=days))
+        q = "SELECT product, ts, close FROM crypto_5m" + (" WHERE ts >= :c" if cutoff else "")
+        with engine.begin() as conn:
+            rows = conn.execute(text(q), {"c": cutoff} if cutoff else {}).fetchall()
+        if not rows:
+            return pd.DataFrame()
+        df = pd.DataFrame([tuple(r) for r in rows], columns=["product", "ts", "close"])
+        df["ts"] = pd.to_datetime(df["ts"], utc=True)
+        wide = df.pivot_table(index="ts", columns="product", values="close", aggfunc="last")
+        return wide.reindex(pd.date_range(wide.index.min(), wide.index.max(), freq="5min")).ffill()
+
+    def load_spreads(days=None):
+        return sql_spread_average(engine)
+
+    return load_close, load_spreads
+
+
+def _spread_totals(engine):
+    """{coin: [sum, count]} over ALL history: recent snapshots plus the hourly summaries."""
+    from sqlalchemy import text
+    tot = {}
+    queries = [
+        "SELECT product, SUM(spread_pct), COUNT(*) FROM crypto_spread GROUP BY product",
+        "SELECT product, SUM(avg_spread_pct * spread_samples), SUM(spread_samples) FROM crypto_hourly "
+        "WHERE spread_samples > 0 GROUP BY product",
+    ]
+    for q in queries:
+        try:
+            with engine.begin() as conn:
+                for prod, ssum, n in conn.execute(text(q)).fetchall():
+                    if n and ssum is not None:
+                        a = tot.setdefault(prod, [0.0, 0])
+                        a[0] += float(ssum)
+                        a[1] += int(n)
+        except Exception:
+            pass                                          # table not created yet
+    return tot
+
+
+def sql_spread_average(engine):
+    return {k: v[0] / v[1] for k, v in _spread_totals(engine).items() if v[1]}
+
+
+def sql_spread_table(engine):
+    tot = _spread_totals(engine)
+    return pd.DataFrame([(k, v[0] / v[1], v[1]) for k, v in tot.items() if v[1]],
+                        columns=["product", "avg_spread_pct", "samples"])
+
+
+# ---------------------------------------------------------------------- helpers
+def build_schedule(events):
+    out = []
+    for e in events:
+        if e["kind"] == "set_params":
+            pl = e["payload"]
+            out.append((pd.Timestamp(e["ts"]), Params.from_dict(pl["params"]) if pl.get("params") else None, list(pl.get("universe", []))))
+    return sorted(out, key=lambda r: r[0])
+
+
+def active_payload(events):
+    last = None
+    for e in events:
+        if e["kind"] == "set_params":
+            last = e["payload"]
+    return last
+
+
+def _min_price_filter(close, min_price):
+    keep = (close.bfill().iloc[0] >= min_price) & (close.iloc[-1] >= min_price)
+    return close.loc[:, keep]
+
+
+def _universe(close, s):
+    return apply_follow(pick_universe(_min_price_filter(close, s["min_price"]), s["low"], s["high"], s["max_flat"]),
+                        s.get("follow_mode", "all"), s.get("follow_coins", []))
+
+
+def _set_params(store, now, params, universe, source, **extra):
+    store.add_event("set_params", {"params": params.to_dict() if params is not None else None,
+                                    "universe": list(universe), "source": source, **extra}, now)
+
+
+# ---------------------------------------------------------------------- overrides
+def start(store, overrides=None, now=None):
+    """Begin (or begin again) with a fresh reserve. Settings not given keep their defaults."""
+    now, prev = _utc(now), store.get_settings() or {}
+    s = {**DEFAULTS, **{k: v for k, v in prev.items() if k in DEFAULTS and k not in ("status",)}, **(overrides or {})}
+    s.update(status="running", started_at=_iso(now), run_id=int(prev.get("run_id", 0)) + 1, abort_ts=None,
+             abort_reason="", last_retune_at=None, force_retune=False, blend=None, slots_resolved=0 if not s["slots"] else s["slots_resolved"])
+    store.put_settings(s)
+    store.put_account(None)
+    store.add_event("start", {"run_id": s["run_id"], "reserve": s["reserve"]}, now)
+    _set_params(store, now, None, [], "start")
+    return s
+
+
+restart = start
+
+
+def pause(store, now=None):
+    now, s = _utc(now), store.get_settings()
+    if s and s["status"] == "running":
+        s["status"] = "paused"
+        store.put_settings(s)
+        store.add_event("pause", {}, now)
+        _set_params(store, now, None, [], "pause", resume_to=active_payload(store.events()))
+    return s
+
+
+def resume(store, now=None):
+    now, s = _utc(now), store.get_settings()
+    if s and s["status"] == "paused":
+        s["status"] = "running"
+        store.put_settings(s)
+        pay = None
+        for e in reversed(store.events()):
+            if e["kind"] == "set_params" and e["payload"].get("source") == "pause":
+                pay = e["payload"].get("resume_to")
+                break
+        store.add_event("resume", {}, now)
+        if pay and pay.get("params"):
+            _set_params(store, now, Params.from_dict(pay["params"]), pay.get("universe", []), "resume")
+    return s
+
+
+def abort_now(store, now=None, reason="manual abort"):
+    now, s = _utc(now), store.get_settings()
+    if s and s["status"] in ("running", "paused", "buying_stopped"):
+        s.update(status="aborted", abort_ts=_iso(now), abort_reason=reason)
+        store.put_settings(s)
+        store.add_event("abort", {"reason": reason, "manual": True}, now)
+    return s
+
+
+def resume_buying(store, now=None):
+    """Start buying again after the stop-buying rule tripped. The rule stays off until equity is back above its level."""
+    now, s = _utc(now), store.get_settings()
+    if s and s["status"] == "buying_stopped":
+        s["status"] = "running"
+        store.put_settings(s)
+        acct = store.get_account()
+        if acct:
+            acct["buy_stopped"], acct["buy_override"] = None, True
+            store.put_account(acct)
+        store.add_event("resume_buying", {}, now)
+    return s
+
+
+def stop(store, now=None):
+    s = store.get_settings()
+    if s:
+        s["status"] = "stopped"
+        store.put_settings(s)
+        store.add_event("stop", {}, now)
+    return s
+
+
+def set_manual(store, params, now=None):
+    """Use your own thresholds and stop re-tuning until you unlock."""
+    s = store.get_settings()
+    s.update(lock_params=True, manual_params=params.to_dict(), manual_pending=True)
+    store.put_settings(s)
+    store.add_event("lock", {"params": params.to_dict()}, now)
+    return s
+
+
+def unlock(store, now=None):
+    s = store.get_settings()
+    s.update(lock_params=False, manual_params=None, manual_pending=False, force_retune=True)
+    store.put_settings(s)
+    store.add_event("unlock", {}, now)
+    return s
+
+
+def update_settings(store, **kv):
+    s = store.get_settings()
+    s.update({k: v for k, v in kv.items() if k in DEFAULTS})
+    store.put_settings(s)
+    return s
+
+
+# ------------------------------------------------------------------------ re-tune
+def _retune(store, s, close, spreads, now, suggest_only=False):
+    close = _min_price_filter(close, s["min_price"])
+    coins = _universe(close, {**s, "min_price": 0.0})        # close is already filtered by minimum price above
+    if not coins:                                             # nothing left to follow: say so instead of searching an empty set
+        s.update(last_retune_at=_iso(now), force_retune=False, universe=[],
+                 last_suggestion=_py({"vals": None, "row": None, "decision": "no_coins_to_follow", "at": _iso(now)}))
+        store.put_settings(s)
+        store.add_event("retune", {"decision": "no_coins_to_follow", "tested": 0, "eligible": 0, "recommended": None,
+                                   "recommended_row": None, "current_score": None, "coins": 0, "bars": len(close)}, now)
+        return "no_coins_to_follow"
+    split_i = int(len(close) * s["train_share"] / 100)
+    base = Params(entry_delay=int(s["entry_delay"]), fee_pct=float(s["fee_pct"]), default_spread_pct=float(s["default_spread_pct"]))
+    res = optimise(close, spreads, coins, base, split_i, n_random=int(s["effort"]), min_trades=int(s["min_trades"]),
+                   require_positive=bool(s["require_positive"]), require_significant=bool(s["require_significant"]),
+                   min_test_trades=int(s["min_test_trades"]))
+    rows = res["rows"]
+    good = rows[rows["holds_up"]] if len(rows) else rows
+    rec = None if good.empty else _py(good.iloc[0].to_dict())
+    events = store.events()
+    sched = build_schedule(events)
+    cur = sched[-1][1] if sched else None
+    cur_score = None
+    if cur is not None:
+        sc = score_params(close, spreads, coins, cur, split_i, int(s["min_trades"]), bool(s["require_positive"]),
+                          bool(s["require_significant"]))
+        cur_score = None if sc["score"] is None else 100 * sc["score"]
+
+    decision, vals = "kept", None
+    if rec is None:
+        decision = "no_recommendation"
+        if not suggest_only and cur is not None and s["no_edge_action"] == "stand_aside":
+            _set_params(store, now, None, [], "aside")
+            decision = "stand_aside"
+    else:
+        vals = {k: rec[k] for k in SPACE}
+        if s.get("blend_on", True) and not suggest_only:
+            # every valid recommendation counts: n goes up and the blend moves by 1/(n+1)
+            state = blend_update(s.get("blend"), vals, int(s.get("blend_max_n", 30) or 0))
+            bvals = blend_params(state)
+            s["blend"] = state
+            same = cur is not None and all(getattr(cur, k) == bvals[k] for k in SPACE)
+            bp = Params.from_dict({**base.to_dict(), **bvals, "max_reserve": 0.0})
+            sc = score_params(close, spreads, coins, bp, split_i, int(s["min_trades"]), bool(s["require_positive"]),
+                              bool(s["require_significant"]))
+            if same:
+                decision = "kept_same"
+            elif sc["score"] is None:
+                decision = "blend_not_viable"          # the blend itself fails the safeguards on this data: keep what is running
+            else:
+                _set_params(store, now, bp, coins, "auto", train_win_lower_95=100 * sc["score"],
+                            test_net_pct=sc["test"].get("mean"), peak_coins=rec["peak_coins"],
+                            blended=True, blend_n=state["n"], blend_count=state["count"], raw_recommendation=vals)
+                decision = "adopted"
+                if not s["slots"] and not s["slots_resolved"]:
+                    s["slots_resolved"] = max(1, math.ceil(rec["peak_coins"] * (1 + s["slots_margin_pct"] / 100)))
+            vals = {**vals, "_blended": bvals, "_n": state["n"], "_count": state["count"]}
+        else:
+            same = cur is not None and all(getattr(cur, k) == vals[k] for k in SPACE)
+            improvement = rec["train_win_lower_95_%"] - (cur_score if cur_score is not None else -1e9)
+            if suggest_only:
+                decision = "suggestion_only"
+            elif same:
+                decision = "kept_same"
+            elif cur is None or cur_score is None or improvement >= s["min_improvement_pts"]:
+                params = Params.from_dict({**base.to_dict(), **vals, "max_reserve": 0.0})
+                _set_params(store, now, params, coins, "auto", train_win_lower_95=rec["train_win_lower_95_%"],
+                            test_net_pct=rec["test_net_%"], peak_coins=rec["peak_coins"])
+                decision = "adopted"
+                if not s["slots"] and not s["slots_resolved"]:
+                    s["slots_resolved"] = max(1, math.ceil(rec["peak_coins"] * (1 + s["slots_margin_pct"] / 100)))
+            else:
+                decision = "kept_current_close_enough"
+    s.update(last_retune_at=_iso(now), force_retune=False, universe=coins,
+             last_suggestion=_py({"vals": vals, "row": rec, "decision": decision, "at": _iso(now)}))
+    store.put_settings(s)
+    store.add_event("retune", {"decision": decision, "tested": res["tested"], "eligible": res["eligible"],
+                               "recommended": vals, "recommended_row": rec, "current_score": cur_score, "coins": len(coins),
+                               "bars": len(close)}, now)
+    return decision
+
+
+# --------------------------------------------------------------------------- step
+def step(store, load_close, load_spreads, now=None, force_retune=False, log=print):
+    """One automatic update. Safe to call as often as you like."""
+    now, s = _utc(now), store.get_settings()
+    if s is None:
+        return {"state": "not_configured"}
+    if s["status"] == "stopped":
+        return {"state": "stopped"}
+    acct = store.get_account()
+    if s["status"] == "aborted" and acct and acct.get("aborted") and not acct["open"]:
+        return {"state": "aborted"}                                   # nothing left to do
+
+    out = {"state": s["status"], "decision": None}
+    spreads = load_spreads()
+    close_full = None
+    running = s["status"] == "running"
+    last = s.get("last_retune_at")
+    overdue = last is None or (now - pd.Timestamp(last)).total_seconds() / 3600 >= s["retune_every_hours"]
+    due = running and not s["lock_params"] and (force_retune or s["force_retune"] or overdue)
+
+    if s["manual_pending"] and s["manual_params"] and s["status"] != "aborted":
+        close_full = load_close()
+        coins = s["universe"] or _universe(close_full, s)
+        _set_params(store, now, Params.from_dict(s["manual_params"]), coins, "manual")
+        s["manual_pending"], s["universe"] = False, list(coins)
+        if not s["slots"] and not s["slots_resolved"]:
+            s["slots_resolved"] = max(1, math.ceil(max(4, len(coins) // 4)))
+        store.put_settings(s)
+    if due or (running and s["lock_params"] and force_retune):
+        close_full = close_full if close_full is not None else load_close()
+        if close_full is not None and len(close_full):
+            out["decision"] = _retune(store, s, close_full, spreads, now, suggest_only=bool(s["lock_params"]))
+            s = store.get_settings()
+            log(f"re-tune: {out['decision']}")
+
+    events = store.events()
+    sched = build_schedule(events)
+    slots = int(s["slots"] or s["slots_resolved"] or 0)
+    acct = store.get_account()
+    if acct is None and slots >= 1 and any(p is not None for _, p, _ in sched):
+        acct = new_account(s["reserve"], slots, s["started_at"])
+    if acct is None:
+        out["state"] = s["status"]
+        return out
+
+    since = pd.Timestamp(acct["last_ts"] or acct["start_ts"]) - pd.Timedelta(hours=6)
+    close = close_full if close_full is not None else load_close(since=since)
+    if close is None or not len(close):
+        return out
+    if acct["last_ts"] and pd.Timestamp(acct["last_ts"]) < close.index[0] - pd.Timedelta(minutes=5):
+        store.add_event("data_gap", {"from": acct["last_ts"], "to": close.index[0].isoformat()}, now)
+    stop_pct, stop_basis, sell_pct, sell_basis = abort_rules(s)
+    acct2, trades, points = advance_account(
+        acct, close, spreads, sched, sell_pct, sell_basis, "close_all",
+        forced_abort_ts=s["abort_ts"], stop_buy_pct=stop_pct, stop_buy_basis=stop_basis,
+    )
+    run = int(s["run_id"])
+    store.add_trades(run, trades)
+    store.add_equity(run, points)
+    store.put_account(acct2)                                          # commit last, so a crash just repeats safely
+    bs = acct2.get("buy_stopped")
+    if bs and not acct.get("buy_stopped") and s["status"] in ("running", "paused"):
+        s.update(status="buying_stopped", buy_stop_ts=bs["ts"], buy_stop_reason=bs["reason"])
+        store.put_settings(s)
+        store.add_event("buy_stop", {"reason": bs["reason"], "equity": bs["equity"], "floor": bs["floor"]}, now)
+        log(f"STOP BUYING: {bs['reason']}")
+    if acct2["aborted"] and s["status"] != "aborted":
+        s.update(status="aborted", abort_ts=acct2["aborted"]["ts"], abort_reason=acct2["aborted"]["reason"])
+        store.put_settings(s)
+        store.add_event("abort", {"reason": acct2["aborted"]["reason"], "equity": acct2["aborted"]["equity"],
+                                  "floor": acct2["aborted"]["floor"], "manual": False}, now)
+        log(f"ABORT: {acct2['aborted']['reason']}")
+    out.update(state=s["status"], new_trades=len(trades), equity=points[-1][1] if points else None)
+    return out
+
+
+def main():
+    from sqlalchemy import create_engine
+    engine = create_engine(os.environ["DATABASE_URL"])
+    load_close, load_spreads = sql_loaders(engine)
+    print(step(SqlAutoStore(engine), load_close, load_spreads))
+
+
+if __name__ == "__main__":
+    main()
