@@ -28,7 +28,7 @@ BTC_PAIRS = ("BTC-GBP", "BTC-USD", "BTC-EUR", "BTC-USDC")    # references, never
 
 def gbp_factor(close, quote="USD"):
     """What one unit of `quote` is worth in pounds, from the two Bitcoin prices (1 if either is missing)."""
-    quote = "USD" if quote == "USDC" else quote          # USDC is a dollar stablecoin
+    quote = "USD" if quote in ("USDC", "USDT") else quote  # dollar stablecoins
     other = f"BTC-{quote}"
     if BTC in close.columns and other in close.columns:
         r = (close[BTC] / close[other]).dropna()
@@ -40,7 +40,7 @@ def gbp_factor(close, quote="USD"):
 def gbp_rates(close):
     """Per column: the multiplier that turns that pair's price into pounds."""
     quotes = [str(c).rsplit("-", 1)[-1] for c in close.columns]
-    fx = {q: gbp_factor(close, q) for q in ("USD", "EUR", "USDC")}
+    fx = {q: gbp_factor(close, q) for q in ("USD", "EUR", "USDC", "USDT")}
     return pd.Series([fx.get(q, 1.0) for q in quotes], index=close.columns)
 BAR_MIN = 5
 STAKE = 1.0                      # £ invested in each coin per trade

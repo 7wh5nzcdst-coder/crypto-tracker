@@ -321,19 +321,20 @@ def sql_loaders(engine):
 
 
 def _wait_for_kraken(engine, wide, max_lag="30min"):
-    """Hold back the newest bars until the Kraken job has them too, so its coins are not read as unchanged.
-
-    If Kraken is more than max_lag behind (stopped), carry on without waiting for it.
+    """Hold back the newest bars until the Kraken and Binance jobs have them too, so their coins
+    are not read as unchanged. A job more than max_lag behind (stopped) is not waited for.
     """
     from sqlalchemy import text
-    try:
-        with engine.begin() as conn:
-            row = conn.execute(text("SELECT value FROM kraken_state WHERE key = 'state'")).fetchone()
-        until = _utc(json.loads(row[0])["until"])
-    except Exception:                                  # Kraken job never run
-        return wide
-    if wide.index.max() >= until and wide.index.max() - until < pd.Timedelta(max_lag):
-        return wide[wide.index < until]
+    last = wide.index.max()
+    for table in ("kraken_state", "binance_state"):
+        try:
+            with engine.begin() as conn:
+                row = conn.execute(text(f"SELECT value FROM {table} WHERE key = 'state'")).fetchone()
+            until = _utc(json.loads(row[0])["until"])
+        except Exception:                              # that job has never run
+            continue
+        if last >= until and last - until < pd.Timedelta(max_lag):
+            wide = wide[wide.index < until]
     return wide
 
 

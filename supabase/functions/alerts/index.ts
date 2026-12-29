@@ -100,13 +100,14 @@ async function run() {
     }
   }
 
-  // 2b. The separate Kraken job
-  const { data: kr } = await db.from("kraken_state").select("value").eq("key", "state").maybeSingle();
-  if (kr) {
-    const until = JSON.parse(kr.value).until;
+  // 2b. The separate Kraken and Binance jobs
+  for (const name of ["Kraken", "Binance"]) {
+    const { data: row } = await db.from(`${name.toLowerCase()}_state`).select("value").eq("key", "state").maybeSingle();
+    if (!row) continue;
+    const until = JSON.parse(row.value).until;
     const late = (Date.now() - new Date(until).getTime()) / 60000;
-    if (late > STALE_MIN && await once(`kraken:${until}`, subs, "Kraken collector has stopped",
-      `No new Kraken prices for ${Math.round(late)} minutes. Check the Actions tab on GitHub.`)) sent.push("kraken");
+    if (late > STALE_MIN && await once(`${name}:${until}`, subs, `${name} collector has stopped`,
+      `No new ${name} prices for ${Math.round(late)} minutes. Check the Actions tab on GitHub.`)) sent.push(name);
   }
 
   // 3. Daily profit and loss summary
