@@ -37,7 +37,7 @@ svg{width:100%;height:64px;display:block}svg[hidden]{display:none}
   </section>
   <section><h2>Paper account</h2><div class="big" id="equity">–</div><div id="change" class="mute"></div><div id="status"></div><svg id="curve" viewBox="0 0 100 40" preserveAspectRatio="none" role="img" aria-label="Account value over 48 hours"></svg></section>
   <section><h2>Open positions</h2><div id="open" class="mute">None</div></section>
-  <section><h2>Latest closed trades</h2><div id="trades" class="mute">None yet</div></section>
+  <section><h2>Closed trades</h2><div id="totals" class="mute"></div><div id="trades" class="mute">None yet</div></section>
   <section><h2>Events</h2><div id="events" class="mute">None yet</div></section>
   <div class="mute">View only. Paper trading, no real money.</div>
 </main>
@@ -87,8 +87,13 @@ async function load() {
       $("curve").innerHTML = `<polyline points="${pts}" fill="none" stroke="var(--accent)" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
       $("curve").removeAttribute("hidden");
     } else $("curve").setAttribute("hidden", "");
-    rows($("open"), s.open.map(p => [p.coin, p.entry_ts ? "since " + when(p.entry_ts) : ""]), "None");
-    rows($("trades"), s.trades.map(t => [t.coin, `${Number(t.net_pct).toFixed(2)}% · ${signed(t.pnl_gbp)}`, t.pnl_gbp < 0 ? "down" : "up"]), "None yet");
+    rows($("open"), s.open.map(p => {
+      const net = p.last_mark == null ? null : (p.last_mark - 1) * 100;       // net of spread and fees if sold now
+      return [`${p.coin} · since ${when(p.entry_ts)}`, net === null ? "–" : `${net.toFixed(2)}%`, net === null ? "mute" : net < 0 ? "down" : "up"];
+    }), "None");
+    const n = s.totals ? s.totals.trades : s.trades.length;
+    $("totals").textContent = n ? `${n} trade${n === 1 ? "" : "s"} · net ${signed(s.totals.pnl)}` + (n > s.trades.length ? ` · showing the latest ${s.trades.length}` : "") : "";
+    rows($("trades"), s.trades.map(t => [`${t.coin} · ${when(t.exit_ts)}`, `${Number(t.net_pct).toFixed(2)}% · ${signed(t.pnl_gbp)}`, t.pnl_gbp < 0 ? "down" : "up"]), "None yet");
     rows($("events"), s.events.map(e => [NAMES[e.kind] || e.kind, when(e.ts)]), "None yet");
   } catch (e) { $("fresh").textContent = "Couldn't load. Check your connection and reopen."; $("fresh").className = "down"; }
 }
