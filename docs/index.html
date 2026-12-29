@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Crypto tracker</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-title" content="Tracker">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f3f5f4">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#101514">
+<style>
+:root{--bg:#f3f5f4;--card:#fff;--fg:#14201d;--mute:#5c6b67;--line:#dde3e1;--accent:#0f766e;--up:#13773d;--down:#b42318;--warn:#8a5a00}
+@media (prefers-color-scheme:dark){:root{--bg:#101514;--card:#19211f;--fg:#e8eeec;--mute:#94a5a0;--line:#2b3633;--accent:#4fd1c5;--up:#5ed58c;--down:#ff8a7a;--warn:#f0b954;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.45 -apple-system,system-ui,sans-serif;
+ padding:calc(env(safe-area-inset-top) + 16px) max(16px,env(safe-area-inset-right)) calc(env(safe-area-inset-bottom) + 24px) max(16px,env(safe-area-inset-left))}
+main{max-width:520px;margin:auto;display:grid;gap:12px}
+h1{font-size:22px;margin:0}h2{font-size:13px;margin:0 0 8px;color:var(--mute);text-transform:uppercase;letter-spacing:.06em}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;min-width:0}
+.big{font-size:34px;font-weight:700;font-variant-numeric:tabular-nums}
+.row{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-top:1px solid var(--line);font-variant-numeric:tabular-nums}
+.row:first-of-type{border-top:0}.mute{color:var(--mute);font-size:14px}.up{color:var(--up)}.down{color:var(--down)}.warn{color:var(--warn)}
+button{font:inherit;font-weight:600;width:100%;padding:12px;border-radius:10px;border:0;background:var(--accent);color:var(--bg)}
+button.quiet{background:none;color:var(--mute);font-weight:400}
+svg{width:100%;height:64px;display:block}svg[hidden]{display:none}
+</style>
+</head>
+<body>
+<main>
+  <div><h1>Crypto tracker</h1><div class="mute" id="fresh">Loading…</div></div>
+  <section id="alerts">
+    <h2>Alerts</h2>
+    <div id="alertText" class="mute">Abort rules, a stopped collector, and a daily profit and loss summary at 8pm.</div>
+    <div style="margin-top:10px"><button id="enable" hidden>Enable notifications</button><button id="disable" class="quiet" hidden>Turn off on this phone</button></div>
+  </section>
+  <section><h2>Paper account</h2><div class="big" id="equity">–</div><div id="change" class="mute"></div><div id="status"></div><svg id="curve" viewBox="0 0 100 40" preserveAspectRatio="none" role="img" aria-label="Account value over 48 hours"></svg></section>
+  <section><h2>Open positions</h2><div id="open" class="mute">None</div></section>
+  <section><h2>Latest closed trades</h2><div id="trades" class="mute">None yet</div></section>
+  <section><h2>Events</h2><div id="events" class="mute">None yet</div></section>
+  <div class="mute">View only. Paper trading, no real money.</div>
+</main>
+<script>
+const URL_ = "https://yferrczkajcvkukizect.supabase.co";
+const KEY = "sb_publishable_8grNkrWXoHfuMtVLHT1U_Q_Wodw_Zvo";   // public key: can only call the app_* functions
+const $ = id => document.getElementById(id);
+async function api(path, body) {
+  const r = await fetch(URL_ + path, {method:"POST", headers:{apikey:KEY, "Content-Type":"application/json"}, body:JSON.stringify(body || {})});
+  if (!r.ok) throw new Error(r.status);
+  const t = await r.text(); return t ? JSON.parse(t) : null;
+}
+const rpc = (n, b) => api("/rest/v1/rpc/" + n, b);
+const money = n => "£" + Number(n).toFixed(2);
+const signed = n => (n < 0 ? "-" : "+") + money(Math.abs(n));
+const when = t => new Date(t).toLocaleString("en-GB", {timeZone:"Europe/London", day:"numeric", month:"short", hour:"2-digit", minute:"2-digit"});
+function rows(el, items, empty) {
+  el.replaceChildren(); el.className = items.length ? "" : "mute";
+  if (!items.length) { el.textContent = empty; return; }
+  for (const [a, b, cls] of items) {
+    const d = document.createElement("div"); d.className = "row";
+    const x = document.createElement("span"), y = document.createElement("span");
+    x.textContent = a; y.textContent = b; y.className = cls || "mute"; d.append(x, y); el.append(d);
+  }
+}
+const NAMES = {abort:"Abort: sold everything", buy_stop:"Buying stopped", start:"Started", stop:"Stopped", pause:"Paused", resume:"Resumed", resume_buying:"Buying resumed", data_gap:"Data gap"};
+async function load() {
+  try {
+    const s = await rpc("app_summary");
+    const age = s.latest_data ? Math.round((Date.now() - new Date(s.latest_data)) / 60000) : null;
+    $("fresh").textContent = age === null ? "No price data yet" : `Latest prices ${when(s.latest_data)}` + (age > 60 ? " – collector looks stopped" : "");
+    $("fresh").className = age > 60 ? "down" : "mute";
+    const has = s.equity != null;
+    $("equity").textContent = has ? money(s.equity) : "–";
+    if (has) {
+      const total = s.equity - s.reserve, day = s.equity - (s.equity_24h_ago ?? s.reserve);
+      $("change").textContent = `${signed(total)} since start · ${signed(day)} in 24h`;
+      $("change").className = total < 0 ? "down" : "up";
+    } else { $("change").textContent = "Start the automatic recommender on the dashboard to see results here."; $("change").className = "mute"; }
+    const why = s.status === "aborted" ? s.abort_reason : s.status === "buying_stopped" ? s.buy_stop_reason : "";
+    $("status").textContent = "Recommender: " + s.status.replace("_", " ") + (why ? " – " + why : "");
+    $("status").className = ["aborted","buying_stopped","paused"].includes(s.status) ? "warn" : "mute";
+    const c = s.curve.filter(v => v != null);
+    if (c.length > 1) {
+      const lo = Math.min(...c), span = (Math.max(...c) - lo) || 1;
+      const pts = c.map((v, i) => `${(i / (c.length - 1) * 100).toFixed(2)},${(38 - (v - lo) / span * 36).toFixed(2)}`).join(" ");
+      $("curve").innerHTML = `<polyline points="${pts}" fill="none" stroke="var(--accent)" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
+      $("curve").removeAttribute("hidden");
+    } else $("curve").setAttribute("hidden", "");
+    rows($("open"), s.open.map(p => [p.coin, p.entry_ts ? "since " + when(p.entry_ts) : ""]), "None");
+    rows($("trades"), s.trades.map(t => [t.coin, `${Number(t.net_pct).toFixed(2)}% · ${signed(t.pnl_gbp)}`, t.pnl_gbp < 0 ? "down" : "up"]), "None yet");
+    rows($("events"), s.events.map(e => [NAMES[e.kind] || e.kind, when(e.ts)]), "None yet");
+  } catch (e) { $("fresh").textContent = "Couldn't load. Check your connection and reopen."; $("fresh").className = "down"; }
+}
+const b64 = s => Uint8Array.from(atob((s + "=".repeat((4 - s.length % 4) % 4)).replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+const say = t => $("alertText").textContent = t;
+async function setupAlerts() {
+  const installed = navigator.standalone || matchMedia("(display-mode: standalone)").matches;
+  if (!("serviceWorker" in navigator) || !("PushManager" in window) || !window.Notification) {
+    say(installed ? "This phone doesn't support web notifications. iOS 16.4 or later is needed."
+                  : "To get alerts: tap Share, then Add to Home Screen, and open the tracker from that icon."); return;
+  }
+  const reg = await navigator.serviceWorker.register("sw.js");
+  const sub = await reg.pushManager.getSubscription();
+  const show = on => { $("enable").hidden = on; $("disable").hidden = !on; };
+  show(!!sub && Notification.permission === "granted");
+  if (sub) say("Alerts are on for this phone.");
+  $("enable").onclick = async () => {
+    try {
+      if (await Notification.requestPermission() !== "granted") return say("Notifications are blocked. Allow them in iPhone Settings, then Notifications.");
+      const key = await rpc("app_vapid_key");
+      const s = await reg.pushManager.subscribe({userVisibleOnly:true, applicationServerKey:b64(key)});
+      const j = s.toJSON();
+      const res = await rpc("app_subscribe", {p_endpoint:j.endpoint, p_p256dh:j.keys.p256dh, p_auth:j.keys.auth});
+      if (res !== "ok") { await s.unsubscribe(); return say(res === "full" ? "Three devices are already registered." : "This browser's push service isn't supported."); }
+      show(true); say("Alerts are on. A test notification is on its way.");
+      await api("/functions/v1/alerts", {action:"test", endpoint:j.endpoint});
+    } catch (e) { say("Couldn't turn alerts on. Close the app, reopen it and try again."); }
+  };
+  $("disable").onclick = async () => {
+    const s = await reg.pushManager.getSubscription();
+    if (s) { await rpc("app_unsubscribe", {p_endpoint:s.endpoint}); await s.unsubscribe(); }
+    show(false); say("Alerts are off for this phone.");
+  };
+}
+load(); setInterval(load, 60000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+setupAlerts().catch(() => say("Alerts aren't available in this browser."));
+</script>
+</body>
+</html>

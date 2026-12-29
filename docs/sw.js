@@ -1,0 +1,9 @@
+self.addEventListener("push", e => {
+  let d = {title: "Crypto tracker", body: ""};
+  try { d = e.data.json(); } catch (_) {}
+  e.waitUntil(self.registration.showNotification(d.title, {body: d.body, icon: "icon-192.png"}));
+});
+self.addEventListener("notificationclick", e => {
+  e.notification.close();
+  e.waitUntil(clients.matchAll({type: "window"}).then(w => w.length ? w[0].focus() : clients.openWindow("./")));
+});
