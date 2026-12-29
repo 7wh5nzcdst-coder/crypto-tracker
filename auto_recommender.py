@@ -24,8 +24,10 @@ import numpy as np
 import pandas as pd
 
 from paper_trading import (
-    SPACE, Params, advance_account, apply_follow, new_account, optimise, pick_universe, score_params,
+    BTC_PAIRS, SPACE, Params, advance_account, apply_follow, new_account, optimise, pick_universe, score_params,
 )
+
+HISTORY_HOURS = 2    # earlier bars read on each update
 
 DEFAULTS = {
     "status": "stopped",             # running | paused | buying_stopped | aborted | stopped
@@ -297,21 +299,41 @@ def sql_loaders(engine):
     """(load_close, load_spreads) reading the raw 48-hour tables and the permanent summaries."""
     from sqlalchemy import text
 
-    def load_close(days=None, since=None):
+    def load_close(days=None, since=None, coins=None, seed=()):
+        """coins limits which pairs are read. seed pairs (ones held) start from their last earlier
+        price, so a coin with no trades inside the window still has a value."""
         cutoff = None
         if since is not None:
             cutoff = _iso(since)
         elif days is not None:
             cutoff = _iso(_utc() - pd.Timedelta(days=days))
-        q = "SELECT product, ts, close FROM crypto_5m" + (" WHERE ts >= :c" if cutoff else "")
+        where, args = [], {}
+        if cutoff:
+            where.append("ts >= :c")
+            args["c"] = cutoff
+        if coins is not None:
+            names = {f"p{i}": c for i, c in enumerate(sorted(coins))}
+            where.append(f"product IN ({', '.join(':' + k for k in names) or 'NULL'})")
+            args.update(names)
+        q = "SELECT product, ts, close FROM crypto_5m" + (" WHERE " + " AND ".join(where) if where else "")
+        earlier = {}
         with engine.begin() as conn:
-            rows = conn.execute(text(q), {"c": cutoff} if cutoff else {}).fetchall()
+            rows = conn.execute(text(q), args).fetchall()
+            for coin in (seed if cutoff else ()):
+                row = conn.execute(text("SELECT close FROM crypto_5m WHERE product = :p AND ts < :c "
+                                        "ORDER BY ts DESC LIMIT 1"), {"p": coin, "c": cutoff}).fetchone()
+                if row:
+                    earlier[coin] = row[0]
         if not rows:
             return pd.DataFrame()
         df = pd.DataFrame([tuple(r) for r in rows], columns=["product", "ts", "close"])
         df["ts"] = pd.to_datetime(df["ts"], utc=True)
         wide = df.pivot_table(index="ts", columns="product", values="close", aggfunc="last")
-        wide = wide.reindex(pd.date_range(wide.index.min(), wide.index.max(), freq="5min")).ffill()
+        wide = wide.reindex(pd.date_range(wide.index.min(), wide.index.max(), freq="5min"))
+        for coin, price in earlier.items():
+            if coin not in wide.columns or pd.isna(wide[coin].iloc[0]):
+                wide.loc[wide.index[0], coin] = price
+        wide = wide.ffill()
         return _wait_for_kraken(engine, wide)
 
     def load_spreads(days=None):
@@ -629,8 +651,19 @@ def step(store, load_close, load_spreads, now=None, force_retune=False, log=prin
         out["state"] = s["status"]
         return out
 
-    since = pd.Timestamp(acct["last_ts"] or acct["start_ts"]) - pd.Timedelta(hours=6)
-    close = close_full if close_full is not None else load_close(since=since)
+    # Read only what this update can use: coins held, coins that could be bought on the new bars,
+    # and the Bitcoin references, with enough earlier bars to measure a run of rises.
+    after = pd.Timestamp(acct["last_ts"] or acct["start_ts"])
+    held = {o["coin"] for o in acct["open"]}
+    buyable = set()
+    if not (acct.get("buy_stopped") or acct.get("aborted")):
+        for k, (_, p, universe) in enumerate(sched):
+            if p is not None and (k + 1 == len(sched) or sched[k + 1][0] > after):
+                buyable.update(universe)
+    close = close_full
+    if close is None:
+        close = load_close(since=after - pd.Timedelta(hours=HISTORY_HOURS),
+                           coins=held | buyable | set(BTC_PAIRS), seed=held)
     if close is None or not len(close):
         return out
     if acct["last_ts"] and pd.Timestamp(acct["last_ts"]) < close.index[0] - pd.Timedelta(minutes=5):

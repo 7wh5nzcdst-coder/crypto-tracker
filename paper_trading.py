@@ -844,7 +844,7 @@ def advance_account(acct, close, spreads, schedule, floor_pct=0.0, basis="start"
                     action="close_all", forced_abort_ts=None, stop_buy_pct=0.0, stop_buy_basis="start"):
     """Process every bar after acct["last_ts"] and return (account, closed_trades, equity_points).
 
-    close must include some bars BEFORE the first new bar (6 hours is plenty) so streaks
+    close must include some bars BEFORE the first new bar (2 hours is plenty) so streaks
     and gains can be measured. Open positions keep the exit rules they were bought under.
     The input account is not modified.
     """
