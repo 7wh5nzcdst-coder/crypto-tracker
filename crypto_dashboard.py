@@ -985,7 +985,7 @@ with auto_tab:
                 "to their own exits, and the sell-everything rule is still watching. Press Resume buying to carry on.")
         elif s["status"] == "aborted":
             st.error(f"Aborted at {_uk(s['abort_ts']):%d %b %H:%M}: {s['abort_reason']}")
-        m = st.columns(7)
+        m = st.columns(8)
         m[0].metric("Reserve now (equity)", money(equity_now), delta=f"{100 * (equity_now / reserve - 1):+.2f}%")
         m[1].metric("Starting reserve", money(reserve))
         m[2].metric("Highest reserve", money(peak_eq))
@@ -997,6 +997,8 @@ with auto_tab:
             help=f"{sell_pct:g}% of {ABORT_BASIS[sell_basis]}")
         m[5].metric("Coins held / slots", f"{len(acct['open']) if acct else 0} / {slots or '–'}")
         m[6].metric("Stake per coin", money(reserve / slots) if slots else "–")
+        m[7].metric("Number of trades", len(trades_a) + (len(acct["open"]) if acct else 0),
+                    help=f"Buys made in this run: {len(trades_a)} closed and {len(acct['open']) if acct else 0} still open")
         if not slots:
             st.info("Waiting for the first recommendation that holds up; the number of coins to hold is worked out from it.")
 
