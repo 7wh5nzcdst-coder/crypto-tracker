@@ -573,7 +573,7 @@ low = st.sidebar.number_input(
     "Show coins priced at least (£)", 0.0, 1000000.0, 0.0005, step=0.0001, format="%.6f"
 )
 high = st.sidebar.number_input(
-    "Show coins priced at most (£)", 0.0, 1000000.0, 10.0, step=1.0, format="%.4f"
+    "Show coins priced at most (£)", 0.0, 1000000.0, 1000000.0, step=1.0, format="%.4f"
 )
 max_flat = st.sidebar.slider(
     "Ignore coins with more than this % of unchanged bars", 0, 100, 40

@@ -41,7 +41,7 @@ DEFAULTS = {
     "entry_delay": 1, "fee_pct": 0.0, "default_spread_pct": 0.5,
     "follow_mode": "all",            # all | only | except: which coins the recommender looks at
     "follow_coins": [],              # the coins picked for "only" or "except"
-    "min_price": 0.00001, "low": 0.0005, "high": 10.0, "max_flat": 40,
+    "min_price": 0.00001, "low": 0.0005, "high": 1000000.0, "max_flat": 40,
     "min_improvement_pts": 2.0,      # a new set of thresholds must beat the current ones by this much
     "no_edge_action": "stand_aside", # stand_aside | keep (when no recommendation holds up)
     "blend_on": True,                # fold each new recommendation into a running weighted blend (see blend_update)
