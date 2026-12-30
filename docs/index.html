@@ -17,7 +17,7 @@
 body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.45 -apple-system,system-ui,sans-serif;
  padding:calc(env(safe-area-inset-top) + 16px) max(16px,env(safe-area-inset-right)) calc(env(safe-area-inset-bottom) + 24px) max(16px,env(safe-area-inset-left))}
 main{max-width:520px;margin:auto;display:grid;gap:12px}
-h1{font-size:22px;margin:0}h2{font-size:13px;margin:0 0 8px;color:var(--mute);text-transform:uppercase;letter-spacing:.06em}
+h1{font-size:22px;margin:0}h3{font-size:14px;margin:12px 0 2px}h2{font-size:13px;margin:0 0 8px;color:var(--mute);text-transform:uppercase;letter-spacing:.06em}
 section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;min-width:0}
 .big{font-size:34px;font-weight:700;font-variant-numeric:tabular-nums}
 .row{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-top:1px solid var(--line);font-variant-numeric:tabular-nums}
@@ -36,6 +36,7 @@ svg{width:100%;height:64px;display:block}svg[hidden]{display:none}
     <div style="margin-top:10px"><button id="enable" hidden>Enable notifications</button><button id="disable" class="quiet" hidden>Turn off on this phone</button></div>
   </section>
   <section><h2>Paper account</h2><div class="big" id="equity">–</div><div id="change" class="mute"></div><div id="status"></div><svg id="curve" viewBox="0 0 100 40" preserveAspectRatio="none" role="img" aria-label="Account value over 48 hours"></svg></section>
+  <section><h2>Current rules</h2><div id="ruleInfo" class="mute"></div><div id="buyRules"></div><div id="sellRules"></div><div id="ruleNote" class="mute"></div></section>
   <section><h2>Open positions</h2><div id="open" class="mute">None</div></section>
   <section><h2>Closed trades</h2><div id="totals" class="mute"></div><div id="trades" class="mute">None yet</div></section>
   <section><h2>Events</h2><div id="events" class="mute">None yet</div></section>
@@ -64,6 +65,38 @@ function rows(el, items, empty) {
   }
 }
 const NAMES = {abort:"Abort: sold everything", buy_stop:"Buying stopped", start:"Started", stop:"Stopped", pause:"Paused", resume:"Resumed", resume_buying:"Buying resumed", data_gap:"Data gap"};
+const SOURCES = {auto:"Chosen automatically", manual:"Your own locked rules", resume:"Resumed after a pause"};
+const NO_RULES = {start:"Waiting for the first search to finish.", pause:"Paused, so no rules are in use.", aside:"No rules passed the safety checks, so it isn't buying."};
+const pct = n => Number(Number(n).toFixed(2)) + "%";
+const mins = bars => { const m = bars * 5; return m < 60 ? `${m} min` : `${Number((m / 60).toFixed(1))} hour${m === 60 ? "" : "s"}`; };
+function ruleGroup(el, title, items) {
+  rows(el, items, ""); if (!items.length) return;
+  const h = document.createElement("h3"); h.textContent = title; el.prepend(h);
+}
+function showRules(s) {
+  const r = s.rules, off = ["stopped", "aborted"].includes(s.status), p = !off && r ? r.params : null;
+  $("ruleNote").textContent = "";
+  if (!p) {
+    $("ruleInfo").textContent = off ? "None in use. The recommender isn't running." : NO_RULES[r && r.source] || "None in use.";
+    ruleGroup($("buyRules"), "", []); ruleGroup($("sellRules"), "", []); return;
+  }
+  $("ruleInfo").textContent = `${SOURCES[r.source] || "In use"} · since ${when(r.since)}` + (r.coins ? ` · ${r.coins} coins watched` : "");
+  const buy = [["Rises in a row", `${p.min_streak} or more (${mins(p.min_streak)})`],
+               ["Gain over those rises", p.max_gain >= 100 ? `${pct(p.min_gain)} or more` : `${pct(p.min_gain)} to ${pct(p.max_gain)}`]];
+  if (p.btc_filter !== "any") buy.push(["Bitcoin over the same time", p.btc_filter === "rising" ? "Rising" : "Not rising"]);
+  if (r.slots) buy.push(["Most coins held at once", String(r.slots)]);
+  const sell = [];
+  if (p.take_profit) sell.push(["Profit after costs reaches", pct(p.take_profit)]);
+  if (p.stop_loss) sell.push(["Price falls by", pct(p.stop_loss)]);
+  if (p.exit_after_non_rises) sell.push(["No rise for", mins(p.exit_after_non_rises)]);
+  if (p.max_hold) sell.push(["Held for", mins(p.max_hold)]);
+  ruleGroup($("buyRules"), "Buys when", buy); ruleGroup($("sellRules"), "Sells at whichever comes first", sell);
+  const keys = ["take_profit", "stop_loss", "exit_after_non_rises", "max_hold"];
+  const old = s.open.filter(o => o.params && keys.some(k => o.params[k] !== p[k])).length, notes = [];
+  if (s.status === "buying_stopped") notes.push("Buying is stopped, so only the selling rules apply.");
+  if (old) notes.push(`${old} open position${old === 1 ? "" : "s"} will sell under earlier rules.`);
+  $("ruleNote").textContent = notes.join(" ");
+}
 async function load() {
   try {
     const s = await rpc("app_summary");
@@ -87,6 +120,7 @@ async function load() {
       $("curve").innerHTML = `<polyline points="${pts}" fill="none" stroke="var(--accent)" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
       $("curve").removeAttribute("hidden");
     } else $("curve").setAttribute("hidden", "");
+    showRules(s);
     rows($("open"), s.open.map(p => {
       const net = p.last_mark == null ? null : (p.last_mark - 1) * 100;       // net of spread and fees if sold now
       return [`${p.coin} · since ${when(p.entry_ts)}`, net === null ? "–" : `${net.toFixed(2)}%`, net === null ? "mute" : net < 0 ? "down" : "up"];
