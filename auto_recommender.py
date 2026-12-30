@@ -14,6 +14,11 @@ Each run:
 
 Manual overrides: pause / resume, abort now, restart, lock your own parameters, change
 the re-tune interval, abort threshold and more. Everything is logged to auto_events.
+
+There are two of these, each with its own settings, reserve and trades:
+  * the original, which buys rising coins (tables auto_*)
+  * the shorting copy, which sells borrowed coins after a big rise and buys them back later
+    (tables short_*, settings SHORT_DEFAULTS). It does nothing until start_short is called.
 """
 
 import json
@@ -24,7 +29,8 @@ import numpy as np
 import pandas as pd
 
 from paper_trading import (
-    BTC_PAIRS, SPACE, Params, advance_account, apply_follow, new_account, optimise, pick_universe, score_params,
+    BTC_PAIRS, SPACE, Params, advance_account, apply_follow, gbp_factor, new_account, optimise, pick_universe,
+    score_params,
 )
 
 HISTORY_HOURS = 2    # earlier bars read on each update
@@ -59,6 +65,20 @@ DEFAULTS = {
     "lock_params": False, "manual_params": None, "manual_pending": False,
     "force_retune": False, "last_retune_at": None,
     "universe": [], "last_suggestion": None,
+    "side": "long", "borrow_pct": 0.0,   # see SHORT_DEFAULTS
+}
+
+# Thresholds the shorting copy starts with, tested on a year of Binance prices (December 2025 to
+# November 2026). They are locked because 48 hours rarely holds enough 10% rises to search on.
+SHORT_PARAMS = {
+    "min_streak": 1, "min_gain": 10.0, "max_gain": 1000.0, "btc_filter": "any",
+    "take_profit": 0.0, "stop_loss": 20.0, "exit_after_non_rises": 0, "max_hold": 36,
+}
+SHORT_DEFAULTS = {
+    **DEFAULTS, "side": "short",
+    "borrow_pct": 0.02,              # of the position, at opening and every 4 hours (about Kraken's margin fee)
+    "slots": 20,                     # the loss on a short has no limit, so keep each position a small part of the reserve
+    "lock_params": True, "manual_params": SHORT_PARAMS,
 }
 
 
@@ -178,6 +198,9 @@ class MemoryAutoStore:
     def events(self):
         return [dict(e) for e in self._events]
 
+    def rules_since(self, after):
+        return _rules_since(self.events(), after)
+
     def add_trades(self, run, trades):
         for t in trades:
             self._trades.setdefault((run, t["coin"], t["entry_ts"]), _py(t))
@@ -197,12 +220,25 @@ class MemoryAutoStore:
         return df
 
 
-class SqlAutoStore:
-    """Postgres (or SQLite) store. Timestamps are kept as ISO text so both behave the same."""
+def _rules_since(events, after):
+    ev = [e for e in events if e["kind"] == "set_params"]
+    first = max((e["n"] for e in ev if pd.Timestamp(e["ts"]) <= after), default=0)
+    return [e for e in ev if e["n"] >= first]
 
-    def __init__(self, engine):
-        from sqlalchemy import text
-        self.engine, self.text = engine, text
+
+class SqlAutoStore:
+    """Postgres (or SQLite) store. Timestamps are kept as ISO text so both behave the same.
+
+    prefix names the set of tables: "auto" for the original recommender, "short" for the shorting copy.
+    """
+
+    def __init__(self, engine, prefix="auto"):
+        from sqlalchemy import text as sql
+        if prefix not in ("auto", "short"):
+            raise ValueError(f"unknown recommender: {prefix}")
+        self.engine, self.prefix = engine, prefix
+        self.text = lambda q: sql(q.replace("auto_", f"{prefix}_"))
+        text = self.text
         ddl = [
             "CREATE TABLE IF NOT EXISTS auto_settings (key TEXT PRIMARY KEY, value TEXT)",
             "CREATE TABLE IF NOT EXISTS auto_events (n INTEGER, ts TEXT, kind TEXT, payload TEXT)",
@@ -216,6 +252,12 @@ class SqlAutoStore:
         with engine.begin() as conn:
             for d in ddl:
                 conn.execute(text(d))
+            if prefix != "auto" and engine.dialect.name == "postgresql":
+                # keep the new tables private: without this the Home Screen page's public key could read them
+                for (t,) in conn.execute(text(
+                        "SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace AND NOT relrowsecurity "
+                        "AND relname IN ('auto_settings', 'auto_events', 'auto_trades', 'auto_equity')")).fetchall():
+                    conn.execute(text(f"ALTER TABLE public.{t} ENABLE ROW LEVEL SECURITY"))
 
     def _get(self, key):
         with self.engine.begin() as conn:
@@ -256,6 +298,15 @@ class SqlAutoStore:
     def events(self):
         with self.engine.begin() as conn:
             rows = conn.execute(self.text("SELECT n, ts, kind, payload FROM auto_events ORDER BY n")).fetchall()
+        return [{"n": r[0], "ts": r[1], "kind": r[2], "payload": json.loads(r[3])} for r in rows]
+
+    def rules_since(self, after):
+        """The rule changes that matter from `after` on, without reading the whole event log."""
+        with self.engine.begin() as conn:
+            times = conn.execute(self.text("SELECT n, ts FROM auto_events WHERE kind = 'set_params' ORDER BY n")).fetchall()
+            first = max((r[0] for r in times if pd.Timestamp(r[1]) <= after), default=0)
+            rows = conn.execute(self.text("SELECT n, ts, kind, payload FROM auto_events WHERE kind = 'set_params' AND n >= :n "
+                                          "ORDER BY n"), {"n": first}).fetchall()
         return [{"n": r[0], "ts": r[1], "kind": r[2], "payload": json.loads(r[3])} for r in rows]
 
     def add_trades(self, run, trades):
@@ -340,6 +391,72 @@ def sql_loaders(engine):
         return sql_spread_average(engine)
 
     return load_close, load_spreads
+
+
+class SharedCloses:
+    """Lets both recommenders use one read of the price table, to stay inside the monthly data allowance.
+
+    The first caller gets exactly what load_close returns. A later call for the same period only
+    reads the coins that are still missing.
+    """
+
+    def __init__(self, load_close):
+        self.load, self.frame, self.since, self.coins = load_close, None, None, None
+
+    def __call__(self, days=None, since=None, coins=None, seed=()):
+        if days is not None or since is None or coins is None:
+            wide = self.load(days=days, since=since, coins=coins, seed=seed)
+            if days is None and since is None and coins is None:
+                self.frame, self.since, self.coins = wide, None, None      # everything stored
+            return wide
+        since, want = _utc(since), set(coins)
+        have = self.frame is not None and len(self.frame) and (self.since is None or self.since <= since)
+        if not have:
+            wide = self.load(since=since, coins=coins, seed=seed)
+            self.frame, self.since, self.coins = wide, since, want
+            return wide
+        part = self.frame[self.frame.index >= since]
+        blank = {c for c in seed if c not in part.columns or not len(part) or pd.isna(part[c].iloc[0])}
+        missing = blank | (want - self.coins if self.coins is not None else set())
+        part = part[[c for c in part.columns if c in want and c not in missing]]
+        if missing:
+            extra = self.load(since=since, coins=missing, seed=blank)
+            if extra is not None and len(extra):
+                extra = extra[extra.index <= part.index.max()] if len(part) else extra
+                part = pd.concat([part, extra], axis=1).sort_index().ffill()
+        return part
+
+
+def sql_universe(engine):
+    """load_universe(settings): the coins that pass the filters, worked out inside the database.
+
+    Same answer as _universe on the full 48 hours, without reading every price.
+    """
+    from sqlalchemy import text
+
+    def load_universe(s):
+        q = ("WITH x AS (SELECT product, ts, close, LAG(close) OVER (PARTITION BY product ORDER BY ts) AS prev, "
+             "ROW_NUMBER() OVER (PARTITION BY product ORDER BY ts) AS a, "
+             "ROW_NUMBER() OVER (PARTITION BY product ORDER BY ts DESC) AS z FROM crypto_5m) "
+             "SELECT product, MIN(ts), MAX(ts), MAX(CASE WHEN a = 1 THEN close END), MAX(CASE WHEN z = 1 THEN close END), "
+             "SUM(CASE WHEN close <> prev THEN 1 ELSE 0 END) FROM x GROUP BY product")
+        with engine.begin() as conn:
+            rows = conn.execute(text(q)).fetchall()
+        if not rows:
+            return []
+        d = pd.DataFrame([tuple(r) for r in rows], columns=["coin", "t0", "t1", "first", "last", "moved"]).set_index("coin")
+        d["t0"] = pd.to_datetime(d["t0"], utc=True)
+        end, step5 = pd.to_datetime(d["t1"], utc=True).max(), pd.Timedelta("5min")
+        bars = (end - d["t0"].min()) / step5 + 1
+        d["flat"] = ((end - d["t0"]) / step5 - d["moved"]) / bars * 100     # a bar with no trades counts as unchanged
+        last = pd.DataFrame([d["last"]])
+        rate = pd.Series({c: gbp_factor(last, str(c).rsplit("-", 1)[-1]) if not str(c).endswith("-GBP") else 1.0 for c in d.index})
+        gbp = d["last"] * rate
+        ok = ((d["first"] >= s["min_price"]) & (d["last"] >= s["min_price"]) & (gbp >= s["low"]) & (gbp <= s["high"])
+              & (d["flat"] <= s["max_flat"]) & ~d.index.isin(BTC_PAIRS))
+        return apply_follow(sorted(d.index[ok]), s.get("follow_mode", "all"), s.get("follow_coins", []))
+
+    return load_universe
 
 
 def _wait_for_kraken(engine, wide, max_lag="30min"):
@@ -442,6 +559,15 @@ def start(store, overrides=None, now=None):
 restart = start
 
 
+def start_short(store, overrides=None, now=None):
+    """Begin (or begin again) the shorting copy with a fresh reserve."""
+    prev = store.get_settings() or {}
+    keep = {k: v for k, v in prev.items() if k in DEFAULTS and k != "status"}
+    s = {**SHORT_DEFAULTS, **keep, **(overrides or {}), "side": "short", "universe": []}
+    s["manual_pending"] = bool(s["lock_params"] and s["manual_params"])
+    return start(store, {k: v for k, v in s.items() if k != "run_id"}, now)
+
+
 def pause(store, now=None):
     now, s = _utc(now), store.get_settings()
     if s and s["status"] == "running":
@@ -539,7 +665,8 @@ def _retune(store, s, close, spreads, now, suggest_only=False):
     slots = int(s["slots"] or s["slots_resolved"] or 0)
     if s.get("objective") != "return":            # recommendations ranked the old way (by win rate) don't carry over
         s["blend"], s["objective"] = None, "return"
-    base = Params(entry_delay=int(s["entry_delay"]), fee_pct=float(s["fee_pct"]), default_spread_pct=float(s["default_spread_pct"]))
+    base = Params(entry_delay=int(s["entry_delay"]), fee_pct=float(s["fee_pct"]), default_spread_pct=float(s["default_spread_pct"]),
+                  side=s.get("side", "long"), borrow_pct=float(s.get("borrow_pct", 0.0)))
     res = optimise(close, spreads, coins, base, split_i, n_random=int(s["effort"]), min_trades=int(s["min_trades"]),
                    require_positive=bool(s["require_positive"]), require_significant=bool(s["require_significant"]),
                    min_test_trades=int(s["min_test_trades"]), slots=slots)
@@ -610,8 +737,23 @@ def _retune(store, s, close, spreads, now, suggest_only=False):
 
 
 # --------------------------------------------------------------------------- step
-def step(store, load_close, load_spreads, now=None, force_retune=False, log=print):
-    """One automatic update. Safe to call as often as you like."""
+def manual_params(s):
+    """Your own thresholds, with the direction and costs taken from the settings when shorting."""
+    p = Params.from_dict(s["manual_params"])
+    if s.get("side") == "short":
+        p.side, p.borrow_pct = "short", float(s["borrow_pct"])
+        p.entry_delay, p.fee_pct, p.default_spread_pct = int(s["entry_delay"]), float(s["fee_pct"]), float(s["default_spread_pct"])
+        if not p.stop_loss:                  # a short is never held without one
+            p.stop_loss = SHORT_PARAMS["stop_loss"]
+    return p
+
+
+def step(store, load_close, load_spreads, now=None, force_retune=False, log=print, load_universe=None):
+    """One automatic update. Safe to call as often as you like.
+
+    load_universe(settings) finds the coins to follow without reading every price. When it is given,
+    locked thresholds also get a fresh list of coins every retune_every_hours.
+    """
     now, s = _utc(now), store.get_settings()
     if s is None:
         return {"state": "not_configured"}
@@ -630,20 +772,34 @@ def step(store, load_close, load_spreads, now=None, force_retune=False, log=prin
     due = running and not s["lock_params"] and (force_retune or s["force_retune"] or overdue)
 
     # Locked thresholds carry over a restart: apply them if this run has had no rules yet.
-    if running and s["lock_params"] and s["manual_params"] and not s["manual_pending"]:
+    # (start_short already asks for that itself.)
+    short = s.get("side") == "short"
+    if running and not short and s["lock_params"] and s["manual_params"] and not s["manual_pending"]:
         this_run = store.events()
         first = max((i for i, e in enumerate(this_run) if e["kind"] == "start"), default=0)
         if not any(e["kind"] == "set_params" and e["payload"].get("params") for e in this_run[first:]):
             s["manual_pending"] = True
 
     if s["manual_pending"] and s["manual_params"] and s["status"] != "aborted":
-        close_full = load_close()
-        coins = s["universe"] or _universe(close_full, s)
-        _set_params(store, now, Params.from_dict(s["manual_params"]), coins, "manual")
+        if load_universe is not None:
+            coins = load_universe(s)
+            s["universe_at"] = _iso(now)
+        else:
+            close_full = load_close()
+            coins = s["universe"] or _universe(close_full, s)
+        _set_params(store, now, manual_params(s), coins, "manual")
         s["manual_pending"], s["universe"] = False, list(coins)
         if not s["slots"] and not s["slots_resolved"]:
             s["slots_resolved"] = max(1, math.ceil(max(4, len(coins) // 4)))
         store.put_settings(s)
+    elif load_universe is not None and running and s["lock_params"] and s["manual_params"]:
+        at = s.get("universe_at")
+        if at is None or (now - pd.Timestamp(at)).total_seconds() / 3600 >= s["retune_every_hours"]:
+            coins = load_universe(s)
+            if set(coins) != set(s["universe"]):
+                _set_params(store, now, manual_params(s), coins, "manual")
+            s.update(universe=list(coins), universe_at=_iso(now))
+            store.put_settings(s)
     if due or (running and s["lock_params"] and force_retune):
         close_full = close_full if close_full is not None else load_close()
         if close_full is not None and len(close_full):
@@ -651,10 +807,10 @@ def step(store, load_close, load_spreads, now=None, force_retune=False, log=prin
             s = store.get_settings()
             log(f"re-tune: {out['decision']}")
 
-    events = store.events()
-    sched = build_schedule(events)
     slots = int(s["slots"] or s["slots_resolved"] or 0)
     acct = store.get_account()
+    events = (store.rules_since(pd.Timestamp((acct and acct["last_ts"]) or s["started_at"])) if short else store.events())
+    sched = build_schedule(events)
     if acct is None and slots >= 1 and any(p is not None for _, p, _ in sched):
         acct = new_account(s["reserve"], slots, s["started_at"])
     if acct is None:

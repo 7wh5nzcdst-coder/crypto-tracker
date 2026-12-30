@@ -3,7 +3,7 @@
 - `functions/alerts`: sends the push alerts. Deployed with JWT checking off; it checks its own secret.
 - A pg_cron job `push-alerts` calls it every 5 minutes.
 - Tables `push_config`, `push_subs`, `push_sent` have row level security and no policies.
-- The page can only call `app_summary`, `app_vapid_key`, `app_subscribe` and `app_unsubscribe`.
+- The page can only call `app_summary`, `app_short_summary` (see `app_short_summary.sql`), `app_vapid_key`, `app_subscribe` and `app_unsubscribe`.
 
 The database objects were created as migrations `push_alerts` and `push_alerts_schedule`.
 Migration `app_summary_current_rules` added `rules` (the thresholds in force) to `app_summary`.

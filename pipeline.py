@@ -3,7 +3,9 @@ What runs after every data collection:
 
   1. The automatic recommender advances (re-tunes if due, trades its virtual account,
      checks the abort rule).
-  2. Raw 5-minute data older than 48 hours is rolled into permanent summaries and deleted.
+  2. The shorting copy of the recommender does the same with its own virtual account,
+     if it has been started.
+  3. Raw 5-minute data older than 48 hours is rolled into permanent summaries and deleted.
 
 Each part is isolated, so a failure in one never stops the other, or the collector.
 Set POST_COLLECT=0 to skip both.
@@ -13,16 +15,23 @@ import traceback
 
 
 def post_collect(engine, now=None, log=print):
-    from auto_recommender import SqlAutoStore, sql_loaders, step
+    from auto_recommender import SharedCloses, SqlAutoStore, sql_loaders, sql_universe, step
     from retention import SqlStore, roll_up
 
     out = {}
+    load_close, load_spreads = sql_loaders(engine)
+    load_close = SharedCloses(load_close)        # both recommenders use one read of the prices
     try:
-        load_close, load_spreads = sql_loaders(engine)
         out["auto"] = step(SqlAutoStore(engine), load_close, load_spreads, now=now, log=log)
     except Exception:
         log("automation step failed (collection is unaffected):\n" + traceback.format_exc())
         out["auto"] = "error"
+    try:
+        out["short"] = step(SqlAutoStore(engine, "short"), load_close, load_spreads, now=now,
+                            log=lambda m: log(f"shorting: {m}"), load_universe=sql_universe(engine))
+    except Exception:
+        log("shorting step failed (everything else is unaffected):\n" + traceback.format_exc())
+        out["short"] = "error"
     try:
         out["retention"] = roll_up(SqlStore(engine), now=now, log=log)
     except Exception:
