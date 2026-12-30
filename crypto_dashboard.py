@@ -762,7 +762,7 @@ with tab4:
             st.dataframe(tbl, use_container_width=True, hide_index=True)
             m = st.columns(4)
             if pay.get("train_return_per_day") is not None:
-                m[0].metric("Return per day when adopted (cautious)", f"{pay['train_return_per_day']:+.2f}%")
+                m[0].metric("Weighted return per day when adopted", f"{pay['train_return_per_day']:+.2f}%")
             if pay.get("test_net_pct") is not None:
                 m[1].metric("Net return/trade on its test slice", f"{pay['test_net_pct']:+.3f}%")
             if pay.get("peak_coins") is not None:
@@ -919,7 +919,7 @@ def _auto_form(prefix, d, fresh):
     out["min_improvement_day"] = c3.number_input(
         "New thresholds must earn more per day by (% of reserve)", 0.0, 50.0, min(float(d["min_improvement_day"]), 50.0), 0.05,
         key=f"{prefix}_improve",
-        help="Stops it flip-flopping between near-identical thresholds. Measured on the cautious return per day.")
+        help="Stops it flip-flopping between near-identical thresholds. Measured on the probability-weighted return per day.")
     out["blend_on"] = c3.checkbox(
         "Weight each new recommendation against the earlier ones", bool(d.get("blend_on", True)), key=f"{prefix}_blend",
         help="Each valid recommendation raises a count n. The thresholds in use become the old blend x n/(n+1) plus the new "

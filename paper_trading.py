@@ -560,11 +560,11 @@ def _significant(st):
 
 
 def return_per_day(t, split_i, slots=0):
-    """Cautious return on the reserve, in % per day, over the training period.
+    """Probability-weighted return on the reserve, in % per day, over the training period.
 
-    Each trade counts at the pessimistic end of the 95% range of the average net return, times the
-    number of trades a day, divided by the number of stakes the reserve must be split into (the
-    most coins held at once, or the account's fixed number of slots if that is larger).
+    Expected net return per trade (chance of a win x average win + chance of a loss x average loss),
+    times the number of trades a day, divided by the number of stakes the reserve must be split into
+    (the most coins held at once, or the account's fixed number of slots if that is larger).
     """
     st = _arr_stats(t, t["e"] < split_i)
     if st["n"] < 2 or split_i <= 0:
@@ -574,18 +574,20 @@ def return_per_day(t, split_i, slots=0):
     np.add.at(held, t["e"][sel], 1)
     np.add.at(held, t["x"][sel] + 1, -1)
     stakes = max(int(np.cumsum(held).max()), int(slots), 1)
-    low = st["mean"] - 1.96 * st["sd"] / math.sqrt(st["n"])
-    return float(low * st["n"] / (split_i / 288) / stakes)
+    p_win = st["wins"] / st["n"]
+    expected = ((p_win * st["avg_win"] if st["wins"] else 0.0)
+                + ((1 - p_win) * st["avg_loss"] if st["wins"] < st["n"] else 0.0))
+    return float(expected * st["n"] / (split_i / 288) / stakes)
 
 
 def optimise(close, spreads, coins, base, split_i, n_random=300, min_trades=30,
              require_positive=True, seed=7, top=10, progress=None,
              require_significant=False, min_test_trades=10, slots=0):
-    """Search for thresholds that maximise the return on the reserve over time, after costs.
+    """Search for thresholds that maximise the probability-weighted return over time, after costs.
 
     Candidates are scored on the TRAINING period (entries before bar split_i) by
-    return_per_day, whose use of the lower 95% bound stops a lucky handful of trades
-    from winning. They must have at least min_trades training trades, and (optionally)
+    return_per_day. min_trades, the significance check and the unseen test period guard
+    against a lucky handful of trades winning. They must have at least min_trades training trades, and (optionally)
     a positive average net return. The best are then shown on the TEST period
     (entries from split_i onward), which the search never used for scoring.
     """
