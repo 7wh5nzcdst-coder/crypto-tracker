@@ -1,5 +1,6 @@
 // Sends the Home Screen page's push alerts. Run every 5 minutes by pg_cron, so it keeps
 // working if the GitHub collector stops. Alerts: abort rules, collector stale, daily P&L.
+// The abort and daily alerts are sent for the buying and the shorting recommender separately.
 import webpush from "npm:web-push@3.6.7";
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
 
@@ -62,6 +63,54 @@ async function once(id: string, subs: Sub[], title: string, body: string): Promi
 
 const gbp = (n: number) => `${n < 0 ? "-" : "+"}£${Math.abs(n).toFixed(2)}`;
 
+type Book = { events: string; id: string; abort: string; stop: string; daily: string; empty: string | null };
+const BUYING: Book = {
+  events: "auto_events", id: "", abort: "Abort: everything sold", stop: "Abort rule: buying stopped",
+  daily: "Daily paper trading summary", empty: "The automatic recommender has no results yet. Start it on the dashboard.",
+};
+// Its ids start with "short-", so the two recommenders never hide each other's alerts.
+const SHORTING: Book = {
+  events: "short_events", id: "short-", abort: "Shorting abort: everything bought back", stop: "Abort rule: shorting stopped",
+  daily: "Daily shorting summary", empty: null,      // no daily alert until it has results
+};
+
+// deno-lint-ignore no-explicit-any
+async function recommenderAlerts(subs: Sub[], book: Book, s: any): Promise<string[]> {
+  const sent: string[] = [];
+  // Abort rules (both of them)
+  const since = new Date(Date.now() - 24 * 3600e3);
+  const { data: events, error: ee } = await db.from(book.events).select("n, ts, kind, payload")
+    .in("kind", ["abort", "buy_stop"]).order("n", { ascending: false }).limit(10);
+  if (ee) throw ee;
+  for (const ev of events ?? []) {
+    const at = new Date(ev.ts);
+    if (at < since) continue;
+    let reason = "";
+    try { reason = JSON.parse(ev.payload).reason ?? ""; } catch { /* keep blank */ }
+    const title = ev.kind === "abort" ? book.abort : book.stop;
+    const fresh = subs.filter((x) => new Date(x.created_at) <= at);
+    if (await once(`${book.id}evt:${ev.n}:${ev.ts}`, fresh, title, reason || "Paper account abort rule triggered.")) sent.push(title);
+  }
+
+  // Daily profit and loss summary
+  const uk = Object.fromEntries(new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23",
+  }).formatToParts(new Date()).map((p) => [p.type, p.value]));
+  if (Number(uk.hour) >= SUMMARY_HOUR) {
+    let body: string | null;
+    if (s.equity == null) {
+      body = book.empty;
+    } else {
+      const day = s.equity - (s.equity_24h_ago ?? s.reserve);
+      const c = s.closed_24h;
+      body = `Last 24h: ${gbp(day)}. Since start: ${gbp(s.equity - s.reserve)}. ` +
+        `${c.trades} trades closed, ${c.wins} won. ${s.open_count ?? 0} open. Status: ${s.status.replace("_", " ")}.`;
+    }
+    if (body && await once(`${book.id}daily:${uk.year}-${uk.month}-${uk.day}`, subs, book.daily, body)) sent.push(book.daily);
+  }
+  return sent;
+}
+
 async function run() {
   const { data: subs, error } = await db.from("push_subs").select("*");
   if (error) throw error;
@@ -70,22 +119,9 @@ async function run() {
   const { data: s, error: se } = await db.rpc("app_summary");
   if (se) throw se;
 
-  // 1. Abort rules (both of them)
-  const since = new Date(Date.now() - 24 * 3600e3);
-  const { data: events, error: ee } = await db.from("auto_events").select("n, ts, kind, payload")
-    .in("kind", ["abort", "buy_stop"]).order("n", { ascending: false }).limit(10);
-  if (ee) throw ee;
-  for (const ev of events ?? []) {
-    const at = new Date(ev.ts);
-    if (at < since) continue;
-    let reason = "";
-    try { reason = JSON.parse(ev.payload).reason ?? ""; } catch { /* keep blank */ }
-    const title = ev.kind === "abort" ? "Abort: everything sold" : "Abort rule: buying stopped";
-    const fresh = subs.filter((x) => new Date(x.created_at) <= at);
-    if (await once(`evt:${ev.n}:${ev.ts}`, fresh, title, reason || "Paper account abort rule triggered.")) sent.push(title);
-  }
+  sent.push(...await recommenderAlerts(subs, BUYING, s));
 
-  // 2. Collector failing or stopped (judged by the newest stored candle)
+  // Collector failing or stopped (judged by the newest stored candle)
   if (s.latest_data) {
     const age = (Date.now() - new Date(s.latest_data).getTime()) / 60000;
     const since = await config("stale_since");
@@ -100,7 +136,7 @@ async function run() {
     }
   }
 
-  // 2b. The separate Kraken and Binance jobs
+  // The separate Kraken and Binance jobs
   for (const name of ["Kraken", "Binance"]) {
     const { data: row } = await db.from(`${name.toLowerCase()}_state`).select("value").eq("key", "state").maybeSingle();
     if (!row) continue;
@@ -110,21 +146,13 @@ async function run() {
       `No new ${name} prices for ${Math.round(late)} minutes. Check the Actions tab on GitHub.`)) sent.push(name);
   }
 
-  // 3. Daily profit and loss summary
-  const uk = Object.fromEntries(new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23",
-  }).formatToParts(new Date()).map((p) => [p.type, p.value]));
-  if (Number(uk.hour) >= SUMMARY_HOUR) {
-    let body: string;
-    if (s.equity == null) {
-      body = "The automatic recommender has no results yet. Start it on the dashboard.";
-    } else {
-      const day = s.equity - (s.equity_24h_ago ?? s.reserve);
-      const c = s.closed_24h;
-      body = `Last 24h: ${gbp(day)}. Since start: ${gbp(s.equity - s.reserve)}. ` +
-        `${c.trades} trades closed, ${c.wins} won. ${s.open_count ?? 0} open. Status: ${s.status.replace("_", " ")}.`;
-    }
-    if (await once(`daily:${uk.year}-${uk.month}-${uk.day}`, subs, "Daily paper trading summary", body)) sent.push("daily");
+  // The shorting recommender. A fault here must not hold up the alerts above.
+  try {
+    const { data: short, error: he } = await db.rpc("app_short_summary");
+    if (he) throw he;
+    sent.push(...await recommenderAlerts(subs, SHORTING, short));
+  } catch (e) {
+    console.error("shorting alerts failed", e);
   }
   return { subscribers: subs.length, sent };
 }

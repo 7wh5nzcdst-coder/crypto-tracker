@@ -35,7 +35,7 @@ svg{width:100%;height:64px;display:block}svg[hidden]{display:none}
   <div class="tabs" role="tablist" aria-label="Recommender"><button role="tab" id="tabLong" aria-selected="true">Buying</button><button role="tab" id="tabShort" aria-selected="false">Shorting</button></div>
   <section id="alerts">
     <h2>Alerts</h2>
-    <div id="alertText" class="mute">Abort rules, a stopped collector, and a daily profit and loss summary at 8pm.</div>
+    <div id="alertText" class="mute">For buying and shorting: abort rules and a daily profit and loss summary at 8pm. Also a stopped collector.</div>
     <div style="margin-top:10px"><button id="enable" hidden>Enable notifications</button><button id="disable" class="quiet" hidden>Turn off on this phone</button></div>
   </section>
   <section><h2 id="accountTitle">Paper account</h2><div class="big" id="equity">–</div><div id="change" class="mute"></div><div id="reserve" class="mute"></div><div id="status"></div><svg id="curve" viewBox="0 0 100 40" preserveAspectRatio="none" role="img" aria-label="Account value over 48 hours"></svg></section>
@@ -43,7 +43,6 @@ svg{width:100%;height:64px;display:block}svg[hidden]{display:none}
   <section><h2>Open positions</h2><div id="open" class="mute">None</div></section>
   <section><h2>Closed trades</h2><div id="totals" class="mute"></div><div id="trades" class="mute">None yet</div></section>
   <section><h2>Events</h2><div id="events" class="mute">None yet</div></section>
-  <div class="mute">Alerts cover the buying recommender only.</div>
   <div class="mute">View only. Paper trading, no real money.</div>
 </main>
 <script>
@@ -171,7 +170,7 @@ async function setupAlerts() {
   const sub = await reg.pushManager.getSubscription();
   const show = on => { $("enable").hidden = on; $("disable").hidden = !on; };
   show(!!sub && Notification.permission === "granted");
-  if (sub) say("Alerts are on for this phone.");
+  if (sub) say("Alerts are on for this phone, for both buying and shorting.");
   $("enable").onclick = async () => {
     try {
       if (await Notification.requestPermission() !== "granted") return say("Notifications are blocked. Allow them in iPhone Settings, then Notifications.");
@@ -180,7 +179,7 @@ async function setupAlerts() {
       const j = s.toJSON();
       const res = await rpc("app_subscribe", {p_endpoint:j.endpoint, p_p256dh:j.keys.p256dh, p_auth:j.keys.auth});
       if (res !== "ok") { await s.unsubscribe(); return say(res === "full" ? "Three devices are already registered." : "This browser's push service isn't supported."); }
-      show(true); say("Alerts are on. A test notification is on its way.");
+      show(true); say("Alerts are on for both buying and shorting. A test notification is on its way.");
       await api("/functions/v1/alerts", {action:"test", endpoint:j.endpoint});
     } catch (e) { say("Couldn't turn alerts on. Close the app, reopen it and try again."); }
   };

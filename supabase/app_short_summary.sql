@@ -34,6 +34,8 @@ begin
     'equity', eq.equity,
     'open_count', eq.open_positions,
     'equity_24h_ago', eq_old,
+    'closed_24h', (select jsonb_build_object('trades', count(*), 'wins', count(*) filter (where t.pnl_gbp > 0), 'pnl', coalesce(sum(t.pnl_gbp), 0))
+                   from short_trades t where t.run = v_run and t.exit_ts::timestamptz > now() - interval '24 hours'),
     'open', case when jsonb_typeof(a->'open') = 'array' then a->'open' else '[]'::jsonb end,
     'trades', coalesce((select jsonb_agg(x) from (select t.coin, t.exit_ts, t.net_pct, t.pnl_gbp, t.reason from short_trades t where t.run = v_run order by t.exit_ts::timestamptz desc limit 1000) x), '[]'::jsonb),
     'totals', (select jsonb_build_object('trades', count(*), 'pnl', coalesce(sum(t.pnl_gbp), 0)) from short_trades t where t.run = v_run),
