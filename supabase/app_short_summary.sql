@@ -1,4 +1,5 @@
 -- The Home Screen page's Shorting tab. Same as app_summary, but reads the shorting copy's short_* tables.
+-- Needs app_open_values from app_open_values.sql.
 create or replace function public.app_short_summary()
  returns jsonb
  language plpgsql
@@ -42,7 +43,7 @@ begin
     'equity_24h_ago', eq_old,
     'closed_24h', (select jsonb_build_object('trades', count(*), 'wins', count(*) filter (where t.pnl_gbp > 0), 'pnl', coalesce(sum(t.pnl_gbp), 0))
                    from short_trades t where t.run = v_run and t.exit_ts::timestamptz > now() - interval '24 hours'),
-    'open', case when jsonb_typeof(a->'open') = 'array' then a->'open' else '[]'::jsonb end,
+    'open', app_open_values(a),
     'trades', coalesce((select jsonb_agg(x) from (select t.coin, t.exit_ts, t.net_pct, t.pnl_gbp, t.reason from short_trades t where t.run = v_run order by t.exit_ts::timestamptz desc limit 1000) x), '[]'::jsonb),
     'totals', (select jsonb_build_object('trades', count(*), 'pnl', coalesce(sum(t.pnl_gbp), 0)) from short_trades t where t.run = v_run),
     'events', coalesce((select jsonb_agg(x) from (select v.ts, v.kind, v.payload::jsonb->>'reason' as reason from short_events v where v.kind in ('abort','buy_stop','start','stop','pause','resume','resume_buying','data_gap') order by v.n desc limit 8) x), '[]'::jsonb),

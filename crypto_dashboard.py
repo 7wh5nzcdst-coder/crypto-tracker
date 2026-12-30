@@ -19,7 +19,7 @@ import auto_recommender as auto
 import retention
 from paper_trading import (
     FOLLOW_MODES, STAKE, Params, apply_follow, by_coin, evaluate, fast_trades, gbp_rates, optimise, pick_universe, plan_reserve,
-    prepare,
+    position_value, prepare,
 )
 
 st.set_page_config(page_title="Crypto 5-minute tracker", layout="wide")
@@ -1263,8 +1263,19 @@ def _recommender_view(prefix, short=False):
                 st.write("No closed trades yet.")
             if acct and acct["open"]:
                 st.markdown("**Open positions**")
-                st.dataframe(pd.DataFrame(acct["open"])[["coin", "entry_ts", "entry_px", "held", "streak", "gain"]].rename(
+                op = pd.DataFrame(acct["open"])
+                with get_engine().connect() as conn:
+                    px = dict(conn.execute(text("SELECT DISTINCT ON (product) product, close FROM crypto_5m WHERE product = ANY(:c) "
+                                                "AND close IS NOT NULL ORDER BY product, ts DESC"), {"c": list(op["coin"])}).fetchall())
+                stake = acct["reserve"] / acct["slots"]
+                op["latest price"] = op["coin"].map(px)
+                op["starting value £"] = round(stake, 2)
+                op["value now £"] = [round(stake * position_value(o["entry_px"], px[o["coin"]], o["sp"], o["fee"], o["params"].get("side", "long"),
+                                                                  o["params"].get("borrow_pct", 0.0), o["held"]), 2) if o["coin"] in px else None
+                                     for o in acct["open"]]
+                st.dataframe(op[["coin", "entry_ts", "starting value £", "value now £", "entry_px", "latest price", "held", "streak", "gain"]].rename(
                     columns={"held": "bars held", "gain": "signal gain %"}).round(5), use_container_width=True, hide_index=True)
+                st.caption("Value now is what the position would be worth if closed at the coin's latest price, after costs.")
 
             with st.expander("Event log"):
                 ev = store.events()

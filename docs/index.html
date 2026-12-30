@@ -62,10 +62,11 @@ const when = t => new Date(t).toLocaleString("en-GB", {timeZone:"Europe/London",
 function rows(el, items, empty) {
   el.replaceChildren(); el.className = items.length ? "" : "mute";
   if (!items.length) { el.textContent = empty; return; }
-  for (const [a, b, cls] of items) {
+  for (const [a, b, cls, sub] of items) {
     const d = document.createElement("div"); d.className = "row";
     const x = document.createElement("span"), y = document.createElement("span");
-    x.textContent = a; y.textContent = b; y.className = cls || "mute"; d.append(x, y); el.append(d);
+    x.textContent = a; if (sub) { const z = document.createElement("div"); z.className = "mute"; z.textContent = sub; x.append(z); }
+    y.textContent = b; y.className = cls || "mute"; d.append(x, y); el.append(d);
   }
 }
 let short = location.hash === "#shorting";      // which recommender the page is showing
@@ -167,8 +168,10 @@ async function load() {
     } else $("curve").setAttribute("hidden", "");
     showRules(s);
     rows($("open"), s.open.map(p => {
-      const net = p.last_mark == null ? null : (p.last_mark - 1) * 100;       // net of spread and fees if sold now
-      return [`${p.coin} · since ${when(p.entry_ts)}`, net === null ? "–" : `${net.toFixed(2)}%`, net === null ? "mute" : net < 0 ? "down" : "up"];
+      const live = p.stake && p.value != null;                               // at the coin's latest price
+      const mark = live ? p.value / p.stake : p.last_mark, net = mark == null ? null : (mark - 1) * 100;   // after costs if closed now
+      return [`${p.coin} · since ${when(p.entry_ts)}`, net === null ? "–" : `${net.toFixed(2)}%`, net === null ? "mute" : net < 0 ? "down" : "up",
+        live ? `Started at ${money(p.stake)} · now ${money(p.value)}` : ""];
     }), "None");
     const n = s.totals ? s.totals.trades : s.trades.length;
     $("totals").textContent = n ? `${n} trade${n === 1 ? "" : "s"} · net ${signed(s.totals.pnl)}` + (n > s.trades.length ? ` · showing the latest ${s.trades.length}` : "") : "";
