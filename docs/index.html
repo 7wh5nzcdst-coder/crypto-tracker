@@ -38,7 +38,7 @@ svg{width:100%;height:64px;display:block}svg[hidden]{display:none}
     <div id="alertText" class="mute">Abort rules, a stopped collector, and a daily profit and loss summary at 8pm.</div>
     <div style="margin-top:10px"><button id="enable" hidden>Enable notifications</button><button id="disable" class="quiet" hidden>Turn off on this phone</button></div>
   </section>
-  <section><h2 id="accountTitle">Paper account</h2><div class="big" id="equity">–</div><div id="change" class="mute"></div><div id="status"></div><svg id="curve" viewBox="0 0 100 40" preserveAspectRatio="none" role="img" aria-label="Account value over 48 hours"></svg></section>
+  <section><h2 id="accountTitle">Paper account</h2><div class="big" id="equity">–</div><div id="change" class="mute"></div><div id="reserve" class="mute"></div><div id="status"></div><svg id="curve" viewBox="0 0 100 40" preserveAspectRatio="none" role="img" aria-label="Account value over 48 hours"></svg></section>
   <section><h2>Current rules</h2><div id="ruleInfo" class="mute"></div><div id="ruleTimes"></div><div id="searchNote" class="mute"></div><div id="buyRules"></div><div id="sellRules"></div><div id="ruleNote" class="mute"></div></section>
   <section><h2>Open positions</h2><div id="open" class="mute">None</div></section>
   <section><h2>Closed trades</h2><div id="totals" class="mute"></div><div id="trades" class="mute">None yet</div></section>
@@ -136,6 +136,7 @@ async function load() {
       $("change").textContent = `${signed(total)} since start · ${signed(day)} in 24h`;
       $("change").className = total < 0 ? "down" : "up";
     } else { $("change").textContent = `Start the ${short ? "shorting" : "automatic"} recommender on the dashboard to see results here.`; $("change").className = "mute"; }
+    $("reserve").textContent = has ? `${short ? "Shorting" : "Buying"} reserve: started with ${money(s.reserve)}` : "";
     const why = s.status === "aborted" ? s.abort_reason : s.status === "buying_stopped" ? s.buy_stop_reason : "";
     $("status").textContent = (short ? "Shorting recommender: " : "Recommender: ") + (short && s.status === "buying_stopped" ? "shorting stopped" : s.status.replace("_", " ")) + (why ? " – " + why : "");
     $("status").className = ["aborted","buying_stopped","paused"].includes(s.status) ? "warn" : "mute";
