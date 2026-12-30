@@ -180,6 +180,13 @@ TRADE_COLS = ["coin", "entry_ts", "exit_ts", "entry_px", "exit_px", "stake", "gr
 
 
 # --------------------------------------------------------------------------- stores
+def with_defaults(s):
+    """Saved settings, plus the default of any setting added since they were saved."""
+    if s is None:
+        return None
+    return {**json.loads(json.dumps(SHORT_DEFAULTS if s.get("side") == "short" else DEFAULTS)), **s}
+
+
 class MemoryAutoStore:
     """In-memory store with the same interface as SqlAutoStore (used for tests)."""
 
@@ -187,7 +194,7 @@ class MemoryAutoStore:
         self.settings, self.account, self._events, self._trades, self._equity = None, None, [], {}, {}
 
     def get_settings(self):
-        return None if self.settings is None else json.loads(json.dumps(self.settings))
+        return with_defaults(None if self.settings is None else json.loads(json.dumps(self.settings)))
 
     def put_settings(self, s):
         self.settings = json.loads(json.dumps(_py(s)))
@@ -286,7 +293,7 @@ class SqlAutoStore:
                 )
 
     def get_settings(self):
-        return self._get("settings")
+        return with_defaults(self._get("settings"))
 
     def put_settings(self, s):
         self._put("settings", s)
