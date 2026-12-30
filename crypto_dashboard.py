@@ -278,8 +278,8 @@ def delete_strategy(name):
 
 
 @st.cache_resource
-def get_auto_store():
-    return auto.SqlAutoStore(get_engine())
+def get_auto_store(prefix="auto"):
+    return auto.SqlAutoStore(get_engine(), prefix)
 
 
 def _uk(ts):
@@ -709,10 +709,11 @@ with tab4:
         f"Virtual trading only: no real orders are placed. £{STAKE:.0f} is invested in every coin "
         "that meets your entry criteria and held until your first exit threshold is hit. "
         "Costs: you buy at the ask and sell at the bid, so each round trip loses roughly "
-        "one average spread for that coin. View 3 finds and re-tunes the thresholds by itself on a virtual reserve as new data arrives. View 1 shows the thresholds it is using now, exactly as it holds them, and predicts how they would perform. View 2 follows a recommendation live."
+        "one average spread for that coin. View 3 finds and re-tunes the thresholds by itself on a virtual reserve as new data arrives. View 1 shows the thresholds it is using now, exactly as it holds them, and predicts how they would perform. View 2 follows a recommendation live. View 4 is a separate copy of view 3 that shorts coins after a big rise."
     )
     cand_all = sorted(pick_universe(close, low, high, max_flat, MIN_PRICE))     # coins that can be followed right now
-    bt_tab, live_tab, auto_tab = st.tabs(["1. Recommender", "2. Live paper tracker", "3. Automatic recommender"])
+    bt_tab, live_tab, auto_tab, short_tab = st.tabs(
+        ["1. Recommender", "2. Live paper tracker", "3. Automatic recommender", "4. Shorting recommender"])
 
     # ------------------------------------------------------- recommender
     with bt_tab:
@@ -877,7 +878,7 @@ ABORT_BASIS = {"start": "the starting reserve", "peak": "the highest reserve rea
 NO_EDGE = {"stand_aside": "Stand aside (no new buys)", "keep": "Keep the current thresholds"}
 
 
-def _auto_form(prefix, d, fresh):
+def _auto_form(prefix, d, fresh, short=False):
     """Settings widgets. fresh=True also shows the settings that only apply to a new run."""
     out = {}
     c1, c2, c3 = st.columns(3)
@@ -899,14 +900,14 @@ def _auto_form(prefix, d, fresh):
         if _m is not None:
             out["min_price"] = _m
     out["stop_buy_pct"] = c2.number_input(
-        "Rule 1: stop buying if the reserve falls below (%)", 0.0, 100.0, float(d["stop_buy_pct"]), 1.0, key=f"{prefix}_stopbuy",
+        "Rule 1: stop opening shorts if the reserve falls below (%)" if short else "Rule 1: stop buying if the reserve falls below (%)", 0.0, 100.0, float(d["stop_buy_pct"]), 1.0, key=f"{prefix}_stopbuy",
         help="0 switches this rule off. Nothing new is bought, but open positions keep running to their own exits. "
         "Equity counts cash plus open positions valued at the bid.")
     out["stop_buy_basis"] = c2.selectbox(
         "...of", list(ABORT_BASIS), index=list(ABORT_BASIS).index(d["stop_buy_basis"]),
         format_func=ABORT_BASIS.get, key=f"{prefix}_stopbuy_basis")
     out["sell_all_pct"] = c2.number_input(
-        "Rule 2: sell everything if the reserve falls below (%)", 0.0, 100.0, float(d["sell_all_pct"]), 1.0, key=f"{prefix}_sellall",
+        "Rule 2: buy everything back if the reserve falls below (%)" if short else "Rule 2: sell everything if the reserve falls below (%)", 0.0, 100.0, float(d["sell_all_pct"]), 1.0, key=f"{prefix}_sellall",
         help="0 switches this rule off. Every open position is sold at the bid and the run ends.")
     out["sell_all_basis"] = c2.selectbox(
         "...of ", list(ABORT_BASIS), index=list(ABORT_BASIS).index(d["sell_all_basis"]),
@@ -944,8 +945,11 @@ def _auto_form(prefix, d, fresh):
             "...and still positive at the pessimistic end of its 95% range", bool(d["require_significant"]), key=f"{prefix}_sig")
         efforts = [150, 400, 1000]
         out["effort"] = int(e2.selectbox("Search effort", efforts, index=efforts.index(d["effort"]) if d["effort"] in efforts else 1, key=f"{prefix}_effort"))
-        out["entry_delay"] = int(e3.selectbox("Wait this many bars before buying", [0, 1, 2], index=int(d["entry_delay"]), key=f"{prefix}_delay"))
+        out["entry_delay"] = int(e3.selectbox("Wait this many bars before shorting" if short else "Wait this many bars before buying", [0, 1, 2], index=int(d["entry_delay"]), key=f"{prefix}_delay"))
         out["fee_pct"] = e3.number_input("Trading fee per side (%)", 0.0, 5.0, float(d["fee_pct"]), 0.05, key=f"{prefix}_fee")
+        if short:
+            out["borrow_pct"] = e3.number_input(
+                "Borrowing charge (% at opening and every 4 hours)", 0.0, 5.0, float(d["borrow_pct"]), 0.01, key=f"{prefix}_borrow")
         out["default_spread_pct"] = e3.number_input("Assumed spread if no data (%)", 0.0, 10.0, float(d["default_spread_pct"]), 0.05, key=f"{prefix}_dsp")
     with st.expander("Coins to follow"):
         out["follow_mode"], out["follow_coins"] = _follow_widgets(
@@ -955,29 +959,48 @@ def _auto_form(prefix, d, fresh):
     return out
 
 
-with auto_tab:
-    store = get_auto_store()
+def _recommender_view(prefix, short=False):
+    """One automatic recommender: the original (buys rising coins) or the shorting copy."""
+    store = get_auto_store("short" if short else "auto")
     s = store.get_settings()
+    begin = auto.start_short if short else auto.start
+    sell_all = "Buy everything back" if short else "Sell everything"
     st.caption(
+        "A separate copy of view 3 that bets on falls. After a big rise it sells coins it has borrowed, then buys them back "
+        "later, so it gains if the price drops. It has its own virtual reserve, trades and rules, and runs after every data "
+        "collection (about every 5 minutes). View 3 is not affected. Virtual money only; no real orders are placed."
+        if short else
         "The recommender runs by itself after every data collection (about every 5 minutes): it re-tunes the "
         "thresholds when due, trades a virtual reserve with whichever thresholds currently hold up, and has two "
         "separate safety rules: stop buying at one level, sell everything at a lower one. This tab only shows it and sends it instructions. Changes take "
         "effect on its next run, so allow up to about 5 minutes. Virtual money only; no real orders are placed."
     )
-    fresh_defaults = {**auto.DEFAULTS, **(s or {})}
+    if short:
+        st.caption(
+            "A short can lose more than its stake, because a price can rise without limit. Prices are checked every 5 minutes, "
+            "so a sudden jump can go well past the stop loss. It assumes every coin can be borrowed; many of the smaller ones can't be in real life."
+        )
+    fresh_defaults = {**(auto.SHORT_DEFAULTS if short else auto.DEFAULTS), **(s or {})}
     if s:
         (fresh_defaults["stop_buy_pct"], fresh_defaults["stop_buy_basis"],
          fresh_defaults["sell_all_pct"], fresh_defaults["sell_all_basis"]) = auto.abort_rules(s)
 
     if s is None or s["status"] == "stopped":
-        st.info("The automatic recommender is not running." if s is None else "The automatic recommender is stopped.")
-        form = _auto_form("au_new", fresh_defaults, fresh=True)
+        name = "shorting recommender" if short else "automatic recommender"
+        st.info(f"The {name} is not running." if s is None else f"The {name} is stopped.")
+        if short and s is None:
+            p0 = auto.SHORT_PARAMS
+            st.write(
+                f"It starts with fixed thresholds, which did well on a year of Binance prices: short a coin that has risen "
+                f"{p0['min_gain']:g}% or more without a pause, and buy it back after {p0['max_hold'] * BAR_MIN / 60:g} hours, "
+                f"or sooner if it rises another {p0['stop_loss']:g}%. You can change them once it is running.")
+        form = _auto_form(f"{prefix}_new", fresh_defaults, fresh=True, short=short)
         st.caption(
             f"It will use the sidebar's price filters at the moment you start: £{low:g} to £{high:g}, at most "
             f"{max_flat}% unchanged bars. The minimum coin price is the one chosen above."
         )
-        if st.button("Start automatic recommender", type="primary", key="au_start"):
-            auto.start(store, {**form, "low": low, "high": high, "max_flat": max_flat})
+        if st.button(f"Start {name}", type="primary", key=f"{prefix}_start"):
+            begin(store, {**form, "low": low, "high": high, "max_flat": max_flat})
             st.rerun()
     else:
         run_id = int(s["run_id"])
@@ -995,7 +1018,7 @@ with auto_tab:
         if s["status"] == "running":
             st.success(f"Running since {_uk(s['started_at']):%d %b %H:%M} (run {run_id}).")
         elif s["status"] == "paused":
-            st.warning("Paused: no new coins are bought; open positions still run to their own exits.")
+            st.warning(f"Paused: no new coins are {'shorted' if short else 'bought'}; open positions still run to their own exits.")
         elif s["status"] == "buying_stopped":
             st.warning(
                 f"Buying stopped at {_uk(s['buy_stop_ts']):%d %b %H:%M}: {s['buy_stop_reason']}. Open positions still run "
@@ -1010,12 +1033,12 @@ with auto_tab:
             "Stop-buying level", money(stop_level) if stop_pct > 0 else "off",
             help=f"{stop_pct:g}% of {ABORT_BASIS[stop_basis]}")
         m[4].metric(
-            "Sell-everything level", money(sell_level) if sell_pct > 0 else "off",
+            "Buy-back level" if short else "Sell-everything level", money(sell_level) if sell_pct > 0 else "off",
             help=f"{sell_pct:g}% of {ABORT_BASIS[sell_basis]}")
         m[5].metric("Coins held / slots", f"{len(acct['open']) if acct else 0} / {slots or '–'}")
         m[6].metric("Stake per coin", money(reserve / slots) if slots else "–")
         m[7].metric("Number of trades", len(trades_a) + (len(acct["open"]) if acct else 0),
-                    help=f"Buys made in this run: {len(trades_a)} closed and {len(acct['open']) if acct else 0} still open")
+                    help=f"{'Shorts opened' if short else 'Buys made'} in this run: {len(trades_a)} closed and {len(acct['open']) if acct else 0} still open")
         if not slots:
             st.info("Waiting for the first recommendation that holds up; the number of coins to hold is worked out from it.")
 
@@ -1031,28 +1054,28 @@ with auto_tab:
 
         st.markdown("**Controls**")
         b1, b2, b3, b4 = st.columns(4)
-        if s["status"] == "running" and b1.button("Pause (stop new buys)", key="au_pause"):
+        if s["status"] == "running" and b1.button("Pause (stop new shorts)" if short else "Pause (stop new buys)", key=f"{prefix}_pause"):
             auto.pause(store)
             st.rerun()
-        if s["status"] == "paused" and b1.button("Resume", key="au_resume"):
+        if s["status"] == "paused" and b1.button("Resume", key=f"{prefix}_resume"):
             auto.resume(store)
             st.rerun()
-        if s["status"] == "buying_stopped" and b1.button("Resume buying", key="au_resume_buy"):
+        if s["status"] == "buying_stopped" and b1.button("Resume buying", key=f"{prefix}_resume_buy"):
             auto.resume_buying(store)
             st.rerun()
         if s["status"] in ("running", "paused", "buying_stopped"):
-            sure = b2.checkbox("Confirm abort", key="au_abort_sure")
-            if b2.button("Abort now (sell everything)", disabled=not sure, key="au_abort"):
+            sure = b2.checkbox("Confirm abort", key=f"{prefix}_abort_sure")
+            if b2.button(f"Abort now ({sell_all.lower()})", disabled=not sure, key=f"{prefix}_abort"):
                 auto.abort_now(store)
                 st.rerun()
-        if s["status"] in ("running", "paused", "buying_stopped") and b3.button("Re-tune on next run", key="au_retune"):
+        if s["status"] in ("running", "paused", "buying_stopped") and b3.button("Re-tune on next run", key=f"{prefix}_retune"):
             auto.update_settings(store, force_retune=True)
             st.rerun()
-        if b4.button("Stop completely", key="au_stop"):
+        if b4.button("Stop completely", key=f"{prefix}_stop"):
             auto.stop(store)
             st.rerun()
         if s["status"] == "aborted":
-            st.caption("An abort sells everything at the next bar and nothing more is bought. Restart below for a fresh reserve.")
+            st.caption(f"An abort {'buys everything back' if short else 'sells everything'} at the next bar and nothing more is {'shorted' if short else 'bought'}. Restart below for a fresh reserve.")
         elif s["status"] in ("running", "paused", "buying_stopped"):
             st.caption("Abort, pause and resume are applied by the job on its next run, within about 5 minutes. "
                        "After Resume buying, the stop-buying rule stays off until the reserve is back above its level.")
@@ -1069,10 +1092,10 @@ with auto_tab:
             else:
                 p_ = pay["params"]
                 st.write(
-                    f"Source: **{pay.get('source')}** (set {_uk(set_at):%d %b %H:%M}). Buy when a coin has risen at least "
+                    f"Source: **{pay.get('source')}** (set {_uk(set_at):%d %b %H:%M}). {'Short' if short else 'Buy'} when a coin has risen at least "
                     f"{p_['min_streak']} bars in a row, gaining {p_['min_gain']:g}% to {p_['max_gain']:g}%, Bitcoin: {p_['btc_filter']}. "
-                    f"Sell at the first of: take profit {p_['take_profit']:g}% net of costs, stop loss {p_['stop_loss']:g}%, "
-                    f"{p_['exit_after_non_rises']} non-rising bar(s), or {p_['max_hold']} bars (0 = off)."
+                    f"{'Buy back' if short else 'Sell'} at the first of: take profit {p_['take_profit']:g}% net of costs, stop loss {p_['stop_loss']:g}%, "
+                    f"{p_['exit_after_non_rises']} non-{'falling' if short else 'rising'} bar(s), or {p_['max_hold']} bars (0 = off)."
                 )
             _fm = s.get("follow_mode", "all"); _fc = s.get("follow_coins", [])
             st.caption("Following: " + ("all coins that pass the filters" if _fm == "all" else
@@ -1100,21 +1123,21 @@ with auto_tab:
         with st.expander("Use my own thresholds (stops automatic re-tuning)"):
             if s["lock_params"]:
                 st.warning("Your own thresholds are locked in; automatic re-tuning only makes suggestions.")
-                if st.button("Unlock and re-tune on next run", key="au_unlock"):
+                if st.button("Unlock and re-tune on next run", key=f"{prefix}_unlock"):
                     auto.unlock(store)
                     st.rerun()
-            mp = s["manual_params"] or {}
+            mp = s["manual_params"] or (auto.SHORT_PARAMS if short else {})
             q1, q2, q3 = st.columns(3)
-            m_streak = q1.number_input("Rising streak of at least (bars)", 1, 30, int(mp.get("min_streak", 4)), key="au_m_streak")
-            m_min = q1.number_input("Streak gain so far at least (%)", 0.0, 100.0, float(mp.get("min_gain", 0.5)), 0.1, key="au_m_min")
-            m_max = q1.number_input("...and no more than (%)", 0.0, 1000.0, float(mp.get("max_gain", 5.0)), 0.5, key="au_m_max")
+            m_streak = q1.number_input("Rising streak of at least (bars)", 1, 30, int(mp.get("min_streak", 4)), key=f"{prefix}_m_streak")
+            m_min = q1.number_input("Streak gain so far at least (%)", 0.0, 100.0, float(mp.get("min_gain", 0.5)), 0.1, key=f"{prefix}_m_min")
+            m_max = q1.number_input("...and no more than (%)", 0.0, 1000.0, float(mp.get("max_gain", 5.0)), 0.5, key=f"{prefix}_m_max")
             m_btc = q2.selectbox("Bitcoin over the same period", ["any", "rising", "not_rising"],
-                                 index=["any", "rising", "not_rising"].index(mp.get("btc_filter", "any")), key="au_m_btc")
-            m_tp = q2.number_input("Take profit (% net of spread and fees, 0 = off)", 0.0, 100.0, float(mp.get("take_profit", 3.0)), 0.5, key="au_m_tp")
-            m_sl = q2.number_input("Stop loss (%, 0 = off)", 0.0, 100.0, float(mp.get("stop_loss", 2.0)), 0.5, key="au_m_sl")
-            m_nr = q3.number_input("Non-rising bars in a row (0 = off)", 0, 12, int(mp.get("exit_after_non_rises", 1)), key="au_m_nr")
-            m_hold = q3.number_input("Maximum hold (bars, 0 = off)", 0, 600, int(mp.get("max_hold", 36)), key="au_m_hold")
-            if st.button("Lock these thresholds", key="au_lock"):
+                                 index=["any", "rising", "not_rising"].index(mp.get("btc_filter", "any")), key=f"{prefix}_m_btc")
+            m_tp = q2.number_input("Take profit (% net of spread and fees, 0 = off)", 0.0, 100.0, float(mp.get("take_profit", 3.0)), 0.5, key=f"{prefix}_m_tp")
+            m_sl = q2.number_input("Stop loss (% rise since shorting)" if short else "Stop loss (%, 0 = off)", 0.5 if short else 0.0, 100.0, float(mp.get("stop_loss", 2.0)), 0.5, key=f"{prefix}_m_sl")
+            m_nr = q3.number_input("Non-falling bars in a row (0 = off)" if short else "Non-rising bars in a row (0 = off)", 0, 12, int(mp.get("exit_after_non_rises", 1)), key=f"{prefix}_m_nr")
+            m_hold = q3.number_input("Maximum hold (bars, 0 = off)", 0, 600, int(mp.get("max_hold", 36)), key=f"{prefix}_m_hold")
+            if st.button("Lock these thresholds", key=f"{prefix}_lock"):
                 auto.set_manual(store, Params(
                     min_streak=int(m_streak), min_gain=float(m_min), max_gain=float(m_max), btc_filter=m_btc,
                     take_profit=float(m_tp), stop_loss=float(m_sl), exit_after_non_rises=int(m_nr), max_hold=int(m_hold),
@@ -1123,15 +1146,15 @@ with auto_tab:
                 st.rerun()
 
         with st.expander("Settings (apply from the next run)"):
-            new = _auto_form("au_set", fresh_defaults, fresh=False)
-            if st.button("Save settings", key="au_save"):
+            new = _auto_form(f"{prefix}_set", fresh_defaults, fresh=False, short=short)
+            if st.button("Save settings", key=f"{prefix}_save"):
                 auto.update_settings(store, **new)
                 st.success("Saved. They apply from the next run.")
         with st.expander("Restart with a fresh reserve"):
             st.caption("Starts a new run with new money. The old run's trades and equity are kept as a record.")
-            form2 = _auto_form("au_re", fresh_defaults, fresh=True)
-            if st.button("Restart", key="au_restart"):
-                auto.restart(store, {**form2, "low": low, "high": high, "max_flat": max_flat})
+            form2 = _auto_form(f"{prefix}_re", fresh_defaults, fresh=True, short=short)
+            if st.button("Restart", key=f"{prefix}_restart"):
+                begin(store, {**form2, "low": low, "high": high, "max_flat": max_flat})
                 st.rerun()
 
         st.markdown("**Trades**")
@@ -1159,6 +1182,12 @@ with auto_tab:
                 st.dataframe(pd.DataFrame(
                     [{"time": _uk(e["ts"]), "event": e["kind"], "detail": str({k: v for k, v in e["payload"].items() if k != "recommended_row"})[:220]} for e in reversed(ev)]
                 ), use_container_width=True, hide_index=True)
+
+
+with auto_tab:
+    _recommender_view("au")
+with short_tab:
+    _recommender_view("sh", short=True)
 
 
 # --------------------------------------------------------------------- tab 7

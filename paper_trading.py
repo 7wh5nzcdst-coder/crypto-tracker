@@ -72,6 +72,9 @@ class Params:
     # --- costs
     fee_pct: float = 0.0             # per side, on top of the spread
     default_spread_pct: float = 0.5  # used for coins with no spread data yet
+    # --- direction
+    side: str = "long"               # long = buy then sell; short = sell borrowed coins, then buy them back
+    borrow_pct: float = 0.0          # shorts only: % of the position charged at opening and again every 4 hours
 
     @classmethod
     def from_dict(cls, d):
@@ -80,6 +83,38 @@ class Params:
 
     def to_dict(self):
         return asdict(self)
+
+
+ROLLOVER_BARS = 48               # 4 hours between borrowing charges
+
+
+def position_value(entry, px, sp, fee, side="long", borrow_pct=0.0, bars=0):
+    """What £1 in a position is worth if closed at mid price px, after spread, fees and borrowing.
+
+    long   bought at the ask, sold at the bid.
+    short  sold at the bid, bought back at the ask. The loss has no floor: if the price more than
+           doubles the value goes below zero, so a short can lose more than its stake.
+    """
+    if side == "short":
+        borrow = borrow_pct / 100 * (1 + bars // ROLLOVER_BARS)
+        return 1 + (1 - sp / 2) * (1 - fee) - px * (1 + sp / 2) * (1 + fee) / entry - borrow
+    return px * (1 - sp / 2) * (1 - fee) / (entry * (1 + sp / 2) * (1 + fee))
+
+
+def price_gain(entry, px, side="long"):
+    """% the price has moved in the position's favour (negative = against it)."""
+    move = (px / entry - 1) * 100
+    return -move if side == "short" else move
+
+
+def _stalled(now, before, side="long"):
+    """The bar failed to move in the position's favour."""
+    return not (now < before if side == "short" else now > before)
+
+
+def _long_only(p):
+    if p.side != "long":
+        raise ValueError("this replay only supports buying; shorts run through fast_trades and advance_account")
 
 
 def pick_universe(close, low, high, max_flat, min_price=0.0):
@@ -117,6 +152,7 @@ def find_trades(close, coins, spreads, p):
     several qualify on the same bar, the longest streak is funded first.
     Turned-away signals are listed in result.attrs["blocked_entries"].
     """
+    _long_only(p)
     ts = close.index
     n_bars = len(close)
     max_slots = int(p.max_reserve // STAKE) if p.max_reserve and p.max_reserve > 0 else 0
@@ -456,6 +492,23 @@ SPACE = {
 }
 
 
+# Shorts: bigger rises to sell into, and always a stop loss, because a short's loss has no floor.
+SHORT_SPACE = {
+    "min_streak": [1, 2, 3, 5],
+    "min_gain": [3.0, 5.0, 7.0, 10.0, 15.0],
+    "max_gain": [20.0, 50.0, 1000.0],
+    "btc_filter": ["any", "rising", "not_rising"],
+    "take_profit": [0.0, 3.0, 5.0, 10.0],
+    "stop_loss": [5.0, 10.0, 15.0, 20.0],
+    "exit_after_non_rises": [0, 3],
+    "max_hold": [12, 24, 36, 72],
+}
+
+
+def search_space(side="long"):
+    return SHORT_SPACE if side == "short" else SPACE
+
+
 def wilson_lower(k, n, z=1.96):
     """Lower end of the 95% range for a proportion (guards against small samples)."""
     if n == 0:
@@ -512,9 +565,9 @@ def fast_trades(cache, spreads, p):
             entry = c[e]
             nonrise, exit_i, reason = 0, None, "open"
             for t in range(e + 1, n):
-                ret = (c[t] / entry - 1) * 100
-                net_ret = ((c[t] * (1 - sp / 2) * (1 - fee)) / (entry * (1 + sp / 2) * (1 + fee)) - 1) * 100
-                nonrise = 0 if c[t] > c[t - 1] else nonrise + 1
+                ret = price_gain(entry, c[t], p.side)
+                net_ret = (position_value(entry, c[t], sp, fee, p.side, p.borrow_pct, t - e) - 1) * 100
+                nonrise = nonrise + 1 if _stalled(c[t], c[t - 1], p.side) else 0
                 if p.stop_loss and ret <= -p.stop_loss:
                     exit_i, reason = t, "stop loss"
                 elif p.take_profit and net_ret >= p.take_profit:
@@ -527,8 +580,8 @@ def fast_trades(cache, spreads, p):
                     break
             if exit_i is None:
                 exit_i, reason = n - 1, "open"
-            net = (c[exit_i] * (1 - sp / 2) * (1 - fee)) / (entry * (1 + sp / 2) * (1 + fee)) - 1
-            E.append(e); X.append(exit_i); G.append((c[exit_i] / entry - 1) * 100)
+            net = position_value(entry, c[exit_i], sp, fee, p.side, p.borrow_pct, exit_i - e) - 1
+            E.append(e); X.append(exit_i); G.append(price_gain(entry, c[exit_i], p.side))
             NET.append(net * 100); OPEN.append(reason == "open")
             free = n if reason == "open" else exit_i + 1
             k = int(np.searchsorted(cands, free))
@@ -592,7 +645,8 @@ def optimise(close, spreads, coins, base, split_i, n_random=300, min_trades=30,
     (entries from split_i onward), which the search never used for scoring.
     """
     cache = prepare(close, coins)
-    keys = list(SPACE)
+    space = search_space(base.side)
+    keys = list(space)
     rng = np.random.default_rng(seed)
     seen = {}
 
@@ -620,7 +674,7 @@ def optimise(close, spreads, coins, base, split_i, n_random=300, min_trades=30,
             progress(min(done / total, 1.0))
 
     while len(seen) < n_random:
-        v = {k: SPACE[k][int(rng.integers(len(SPACE[k])))] for k in keys}
+        v = {k: space[k][int(rng.integers(len(space[k])))] for k in keys}
         if v["max_gain"] > v["min_gain"]:
             run(v)
             tick()
@@ -630,10 +684,10 @@ def optimise(close, spreads, coins, base, split_i, n_random=300, min_trades=30,
                       key=lambda r: -r["score"])[:3]
         for r in best:
             for k in keys:
-                i = SPACE[k].index(r["vals"][k])
+                i = space[k].index(r["vals"][k])
                 for step in (-1, 1):
-                    if 0 <= i + step < len(SPACE[k]):
-                        v = {**r["vals"], k: SPACE[k][i + step]}
+                    if 0 <= i + step < len(space[k]):
+                        v = {**r["vals"], k: space[k][i + step]}
                         if v["max_gain"] > v["min_gain"]:
                             run(v)
                             tick()
@@ -677,6 +731,7 @@ def _scan_exit(c, e, p, sp=0.0):
     sp is the coin's spread as a fraction. Take profit is measured NET of the spread
     and fee (buy at the ask, sell at the bid); stop loss is measured on the price move.
     """
+    _long_only(p)
     entry, nonrise, n, fee = c[e], 0, len(c), p.fee_pct / 100
     for t in range(e + 1, n):
         ret = (c[t] / entry - 1) * 100
@@ -867,6 +922,7 @@ def advance_account(acct, close, spreads, schedule, floor_pct=0.0, basis="start"
                     action="close_all", forced_abort_ts=None, stop_buy_pct=0.0, stop_buy_basis="start"):
     """Process every bar after acct["last_ts"] and return (account, closed_trades, equity_points).
 
+    Rules with side "short" sell borrowed coins and buy them back; everything else works the same.
     close must include some bars BEFORE the first new bar (2 hours is plenty) so streaks
     and gains can be measured. Open positions keep the exit rules they were bought under.
     The input account is not modified.
@@ -917,8 +973,9 @@ def advance_account(acct, close, spreads, schedule, floor_pct=0.0, basis="start"
         c = cache.get(pos["coin"])
         if c is None:
             return pos.get("last_mark", 1.0)
-        sp, fee = pos["sp"], pos["fee"]
-        pos["last_mark"] = c["c"][t] * (1 - sp / 2) * (1 - fee) / (pos["entry_px"] * (1 + sp / 2) * (1 + fee))
+        q = pos["params"]
+        pos["last_mark"] = position_value(pos["entry_px"], c["c"][t], pos["sp"], pos["fee"],
+                                          q.get("side", "long"), q.get("borrow_pct", 0.0), pos["held"])
         return pos["last_mark"]
 
     new_trades, points = [], []
@@ -932,7 +989,7 @@ def advance_account(acct, close, spreads, schedule, floor_pct=0.0, basis="start"
         new_trades.append({
             "coin": pos["coin"], "entry_ts": pos["entry_ts"], "exit_ts": ts[t].isoformat(),
             "entry_px": pos["entry_px"], "exit_px": float(c[t]), "stake": stake,
-            "gross_pct": (c[t] / pos["entry_px"] - 1) * 100, "spread_pct": pos["sp"] * 100,
+            "gross_pct": price_gain(pos["entry_px"], c[t], pos["params"].get("side", "long")), "spread_pct": pos["sp"] * 100,
             "net_pct": net, "pnl_gbp": stake * net / 100, "reason": why, "source": pos["source"],
             "streak": pos["streak"], "signal_gain_pct": pos["gain"],
         })
@@ -946,8 +1003,10 @@ def advance_account(acct, close, spreads, schedule, floor_pct=0.0, basis="start"
                 continue
             c = c["c"]
             pos["held"] += 1
-            pos["nonrise"] = 0 if c[t] > c[t - 1] else pos["nonrise"] + 1
-            ret, q, why = (c[t] / pos["entry_px"] - 1) * 100, pos["params"], None
+            q, why = pos["params"], None
+            side = q.get("side", "long")
+            pos["nonrise"] = pos["nonrise"] + 1 if _stalled(c[t], c[t - 1], side) else 0
+            ret = price_gain(pos["entry_px"], c[t], side)
             if q["stop_loss"] and ret <= -q["stop_loss"]:
                 why = "stop loss"
             elif q["take_profit"] and (mark(pos, t) - 1) * 100 >= q["take_profit"]:
