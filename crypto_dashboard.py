@@ -930,6 +930,13 @@ def _auto_form(prefix, d, fresh, short=False):
     out["no_edge_action"] = c3.selectbox(
         "If no recommendation holds up", list(NO_EDGE), index=list(NO_EDGE).index(d["no_edge_action"]),
         format_func=NO_EDGE.get, key=f"{prefix}_noedge")
+    out["ask_first"] = c3.checkbox(
+        "Ask me before standing aside", bool(d.get("ask_first", True)), key=f"{prefix}_ask",
+        help="When no rules pass the safety checks, you get a phone alert with the most promising ones and the checks they failed. "
+             "The current rules carry on while it waits. With no answer it stands aside.")
+    out["choice_wait_hours"] = c3.number_input(
+        "Hours to wait for my answer", 0.25, 48.0, float(d.get("choice_wait_hours", 1.0)), 0.25, key=f"{prefix}_askwait",
+        disabled=not out["ask_first"])
     with st.expander("Search safeguards and costs"):
         e1, e2, e3 = st.columns(3)
         out["min_trades"] = int(e1.number_input("Minimum trades in the tuning period", 10, 5000, int(d["min_trades"]), 10, key=f"{prefix}_mint"))
@@ -975,6 +982,58 @@ def _short_replay(s):
     c[3].metric("Average net return per short", f"{done.mean():+.2f}%" if len(done) else "–")
     st.caption(f"{(close.index[-1] - close.index[0]).total_seconds() / 3600:.0f} hours of prices, after spread, fees and borrowing, "
                "with no limit on how many coins are held at once. That is a short test, so expect it to swing a lot from day to day.")
+
+
+def _choice_view(prefix, store, s, short):
+    """The question asked when no rules pass the safety checks, and the way back to the original checks."""
+    act = "shorting" if short else "buying"
+    c = s.get("choice")
+    if c and s["status"] == "running":
+        with st.container(border=True):
+            st.markdown("**No rules passed the safety checks**")
+            pick = auto.pending_pick(store, s)
+            if pick:
+                k = pick["payload"]["key"]
+                st.success({"keep": "You chose to keep the current rules until the next search.", "aside": "You chose to stand aside."}.get(
+                    k, "You chose to relax the checks.") + " It applies on the next run, within about 5 minutes.")
+            if c.get("deadline"):
+                st.write(f"The current rules carry on until **{_uk(c['deadline']):%H:%M}**. With no answer by then, new {act} stops.")
+            else:
+                st.write(f"It isn't {act} at the moment. You can still relax the checks to start it.")
+            opts = c["options"]
+            for i, o in enumerate(opts or ([c["near"]] if c.get("near") else [])):
+                r = o["row"]
+                st.markdown(("**Most promising:** " if i == 0 else "**Another option:** ") + o["rule"] + ".")
+                st.markdown(f"- Tuning period: {r['train_trades']} trades, averaging {r['train_net_%']:+.2f}% after costs, {r['train_win_%']:.0f}% won\n"
+                            f"- Held-back prices: {r['test_trades']} trades"
+                            + (f", averaging {r['test_net_%']:+.2f}%" if r["test_trades"] else "")
+                            + "\n- **Failed:** " + "; ".join(o["failed"]))
+                if opts:
+                    k = o["checks"]
+                    st.caption(f"Relaxing sets the checks to at least {k['min_trades']} trades in tuning and {k['min_test_trades']} on held-back prices, and "
+                               + ("still needs a profit that is unlikely to be luck." if k["require_significant"] else "accepts a profit that could be luck.")
+                               + " It stays that way for later searches until you change it back.")
+                    if st.button(f"Yes, relax {'that check' if len(o['failed']) == 1 else 'those checks'} and use these rules",
+                                 type="primary" if i == 0 else "secondary", key=f"{prefix}_pick_{o['key']}"):
+                        auto.choose(store, o["key"])
+                        st.rerun()
+            if not opts:
+                st.write("No rules made money in both periods, even with the checks relaxed, so there is nothing safe to switch to.")
+            if c.get("deadline"):
+                k1, k2 = st.columns(2)
+                if k1.button("Keep the current rules until the next search", key=f"{prefix}_pick_keep"):
+                    auto.choose(store, "keep")
+                    st.rerun()
+                if k2.button("Stand aside now", key=f"{prefix}_pick_aside"):
+                    auto.choose(store, "aside")
+                    st.rerun()
+    if s.get("strict_checks"):
+        was = s["strict_checks"]
+        st.warning(f"The safety checks are relaxed: at least {s['min_trades']} trades in tuning and {s['min_test_trades']} on held-back prices"
+                   + (", and a profit that could be luck is accepted." if was["require_significant"] and not s["require_significant"] else "."))
+        if st.button("Go back to the original checks", key=f"{prefix}_strict"):
+            auto.restore_checks(store)
+            st.rerun()
 
 
 def _recommender_view(prefix, short=False):
@@ -1081,6 +1140,7 @@ def _recommender_view(prefix, short=False):
                 st.line_chart(ch)
 
         with rules_box:
+            _choice_view(prefix, store, s, short)
             st.markdown("**Controls**")
             b1, b2, b3, b4 = st.columns(4)
             if s["status"] == "running" and b1.button("Pause (stop new shorts)" if short else "Pause (stop new buys)", key=f"{prefix}_pause"):

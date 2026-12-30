@@ -635,7 +635,7 @@ def return_per_day(t, split_i, slots=0):
 
 def optimise(close, spreads, coins, base, split_i, n_random=300, min_trades=30,
              require_positive=True, seed=7, top=10, progress=None,
-             require_significant=False, min_test_trades=10, slots=0):
+             require_significant=False, min_test_trades=10, slots=0, relaxed=None):
     """Search for thresholds that maximise the probability-weighted return over time, after costs.
 
     Candidates are scored on the TRAINING period (entries before bar split_i) by
@@ -643,6 +643,10 @@ def optimise(close, spreads, coins, base, split_i, n_random=300, min_trades=30,
     against a lucky handful of trades winning. They must have at least min_trades training trades, and (optionally)
     a positive average net return. The best are then shown on the TEST period
     (entries from split_i onward), which the search never used for scoring.
+
+    relaxed: other versions of the checks, {name: {min_trades, min_test_trades, require_significant}}.
+    If nothing holds up, "relaxed" in the result gives the best thresholds each of them would accept (or None),
+    and "near" the best-earning thresholds of all, even if they failed on the unseen data.
     """
     cache = prepare(close, coins)
     space = search_space(base.side)
@@ -660,8 +664,8 @@ def optimise(close, spreads, coins, base, split_i, n_random=300, min_trades=30,
         te = _arr_stats(t, t["e"] >= split_i)
         ok = (tr["n"] >= min_trades and (not require_positive or tr["mean"] > 0)
               and (not require_significant or _significant(tr)))
-        seen[key] = {"vals": vals, "train": tr, "test": te,
-                     "score": return_per_day(t, split_i, slots) if ok else None}
+        raw = return_per_day(t, split_i, slots)
+        seen[key] = {"vals": vals, "train": tr, "test": te, "raw": raw, "score": raw if ok else None}
         return seen[key]
 
     total = n_random + 2 * 3 * 2 * len(keys)
@@ -693,8 +697,8 @@ def optimise(close, spreads, coins, base, split_i, n_random=300, min_trades=30,
                             tick()
 
     ranked = sorted((r for r in seen.values() if r["score"] is not None), key=lambda r: -r["score"])
-    rows = []
-    for rank, r in enumerate(ranked[:top], 1):
+
+    def describe(rank, r, need_test):
         p = Params.from_dict({**base.to_dict(), **r["vals"], "max_reserve": 0.0})
         t = fast_trades(cache, spreads, p)
         n_bars = len(close)
@@ -703,20 +707,32 @@ def optimise(close, spreads, coins, base, split_i, n_random=300, min_trades=30,
         np.add.at(delta, t["x"] + 1, -1)
         peak = int(np.cumsum(delta)[:n_bars].max()) if len(t["e"]) else 0
         tr, te = r["train"], r["test"]
-        holds = te["n"] >= min_test_trades and te["mean"] > 0
-        rows.append({
+        holds = te["n"] >= need_test and te["mean"] > 0
+        return {
             "rank": rank, **r["vals"],
             "train_trades": tr["n"], "train_win_%": round(tr["win"], 1),
-            "train_return_per_day_%": round(r["score"], 3),
+            "train_return_per_day_%": round(r["raw"], 3),
             "train_win_lower_95_%": round(100 * wilson_lower(tr["wins"], tr["n"]), 1), "train_net_%": round(tr["mean"], 3),
             "train_net_low_95_%": round(tr["mean"] - 1.96 * tr["sd"] / math.sqrt(tr["n"]), 3) if tr["n"] > 1 else None,
             "avg_win_%": round(tr["avg_win"], 3), "avg_loss_%": round(tr["avg_loss"], 3),
             "test_trades": te["n"], "test_win_%": round(te["win"], 1) if te["n"] else None,
             "test_net_%": round(te["mean"], 3) if te["n"] else None,
             "peak_coins": peak, "holds_up": holds,
-        })
+        }
+
+    rows = [describe(rank, r, min_test_trades) for rank, r in enumerate(ranked[:top], 1)]
+    options, near = {}, None
+    if relaxed and not any(r["holds_up"] for r in rows):
+        for name, c in relaxed.items():
+            fit = sorted((r for r in seen.values() if r["raw"] is not None and r["train"]["n"] >= c["min_trades"]
+                          and r["train"]["mean"] > 0 and (not c["require_significant"] or _significant(r["train"]))),
+                         key=lambda r: -r["raw"])[:top]          # the same rule as above: only the best few are checked on unseen data
+            options[name] = next((d for d in (describe(k, r, c["min_test_trades"]) for k, r in enumerate(fit, 1))
+                                  if d["holds_up"]), None)
+        fit = [r for r in seen.values() if r["raw"] is not None and r["train"]["n"] >= 10 and r["train"]["mean"] > 0]
+        near = describe(1, max(fit, key=lambda r: r["raw"]), min_test_trades) if fit else None
     return {
-        "rows": pd.DataFrame(rows), "tested": len(seen),
+        "rows": pd.DataFrame(rows), "tested": len(seen), "relaxed": options, "near": near,
         "eligible": sum(1 for r in seen.values() if r["score"] is not None),
     }
 

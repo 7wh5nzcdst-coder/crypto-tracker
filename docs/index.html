@@ -35,10 +35,11 @@ svg{width:100%;height:64px;display:block}svg[hidden]{display:none}
   <div class="tabs" role="tablist" aria-label="Recommender"><button role="tab" id="tabLong" aria-selected="true">Buying</button><button role="tab" id="tabShort" aria-selected="false">Shorting</button></div>
   <section id="alerts">
     <h2>Alerts</h2>
-    <div id="alertText" class="mute">For buying and shorting: abort rules and a daily profit and loss summary at 8pm. Also a stopped collector.</div>
+    <div id="alertText" class="mute">For buying and shorting: abort rules, a choice to make when no rules pass, and a daily profit and loss summary at 8pm. Also a stopped collector.</div>
     <div style="margin-top:10px"><button id="enable" hidden>Enable notifications</button><button id="disable" class="quiet" hidden>Turn off on this phone</button></div>
   </section>
   <section><h2 id="accountTitle">Paper account</h2><div class="big" id="equity">–</div><div id="change" class="mute"></div><div id="reserve" class="mute"></div><div id="status"></div><svg id="curve" viewBox="0 0 100 40" preserveAspectRatio="none" role="img" aria-label="Account value over 48 hours"></svg></section>
+  <section id="ask"><h2 id="askTitle"></h2><div id="askText"></div><div id="askRows"></div><div id="askFailed" class="warn"></div><div id="askHow" class="mute"></div></section>
   <section><h2>Current rules</h2><div id="ruleInfo" class="mute"></div><div id="ruleTimes"></div><div id="searchNote" class="mute"></div><div id="buyRules"></div><div id="sellRules"></div><div id="ruleNote" class="mute"></div></section>
   <section><h2>Open positions</h2><div id="open" class="mute">None</div></section>
   <section><h2>Closed trades</h2><div id="totals" class="mute"></div><div id="trades" class="mute">None yet</div></section>
@@ -69,7 +70,7 @@ function rows(el, items, empty) {
 }
 let short = location.hash === "#shorting";      // which recommender the page is showing
 const NAMES = {abort:"Abort: closed everything", buy_stop:"New trades stopped", start:"Started", stop:"Stopped", pause:"Paused", resume:"Resumed", resume_buying:"New trades resumed", data_gap:"Data gap"};
-const SOURCES = {auto:"Chosen automatically", manual:"Locked rules", resume:"Resumed after a pause"};
+const SOURCES = {auto:"Chosen automatically", manual:"Locked rules", relaxed:"Chosen by you, with relaxed safety checks", resume:"Resumed after a pause"};
 const NO_RULES = {start:"Waiting for the first search to finish.", pause:"Paused, so no rules are in use.", aside:"No rules passed the safety checks, so it isn't buying."};
 const pct = n => Number(Number(n).toFixed(2)) + "%";
 const mins = bars => { const m = bars * 5; return m < 60 ? `${m} min` : `${Number((m / 60).toFixed(1))} hour${m === 60 ? "" : "s"}`; };
@@ -80,6 +81,7 @@ function ruleGroup(el, title, items) {
 const FOUND = {adopted:"The last search changed the rules.", kept_same:"The last search kept the same rules.",
   kept_current_close_enough:"The last search kept the rules, as the new ones weren't enough better.", blend_not_viable:"The last search kept the rules, as the new mix failed the safety checks.",
   no_recommendation:"The last search found no rules that passed the safety checks.", stand_aside:"The last search found no rules that passed, so buying is on hold.",
+  asking:"The last search found no rules that passed, so it is waiting for your choice.", relaxed:"The last search found no rules that passed, so you relaxed the checks.",
   no_coins_to_follow:"The last search found no coins to follow.", suggestion_only:"The last search only made a suggestion, as your own rules are locked."};
 function showTimes(s) {
   const r = s.rules, q = s.search || {}, off = ["stopped", "aborted"].includes(s.status), t = [];
@@ -121,6 +123,21 @@ function showRules(s) {
   if (old) notes.push(`${old} open position${old === 1 ? "" : "s"} will ${short ? "be bought back" : "sell"} under earlier rules.`);
   $("ruleNote").textContent = notes.join(" ");
 }
+function showAsk(s) {
+  const c = s.choice, act = short ? "shorting" : "buying", on = !!c && s.status === "running";
+  if (!on) return false;
+  const b = c.best, waiting = !!c.deadline;
+  $("askTitle").textContent = !c.picked && (c.options || waiting) ? "Your choice needed" : "No rules passed";
+  $("askText").textContent = "No rules passed the safety checks. " + (c.picked ? "Your choice applies within about 5 minutes."
+    : waiting ? `New ${act} stops at ${when(c.deadline)} unless you choose.` : `It isn't ${act} for now.`);
+  rows($("askRows"), b ? [["Average per trade, after costs", pct(b.train_net)], ["Trades in the tuning period", String(b.train_trades)],
+    ["On held-back prices", b.test_trades ? `${pct(b.test_net)} over ${b.test_trades}` : "No trades"]] : [], "");
+  if (b) { const p = document.createElement("div"); p.textContent = "Most promising: " + b.rule + "."; $("askRows").prepend(p); }
+  $("askFailed").textContent = b ? "Failed: " + b.failed.join("; ") + "." : "";
+  $("askHow").textContent = c.picked ? "" : (c.options ? "To relax " + (b.failed.length === 1 ? "that check" : "those checks") + (waiting ? ", keep the current rules or stand aside" : "")
+    : waiting ? "There is nothing safe to switch to. To keep the current rules" : "") + (c.options || waiting ? `, open your dashboard and go to ${short ? "Shorting, then 2. Shorting recommender" : "Paper trading, then 3. Automatic recommender"}.` : "Nothing came close enough to relax the checks for.");
+  return true;
+}
 async function load() {
   const wanted = short;
   try {
@@ -158,6 +175,7 @@ async function load() {
     rows($("trades"), s.trades.map(t => [`${t.coin} · ${when(t.exit_ts)}`, `${Number(t.net_pct).toFixed(2)}% · ${signed(t.pnl_gbp)}`, t.pnl_gbp < 0 ? "down" : "up"]), "None yet");
     rows($("events"), s.events.map(e => [NAMES[e.kind] || e.kind, when(e.ts)]), "None yet");
     document.querySelectorAll("section").forEach(x => x.hidden = false);
+    $("ask").hidden = !showAsk(s);
   } catch (e) { if (wanted !== short) return; $("fresh").textContent = "Couldn't load. Check your connection and reopen."; $("fresh").className = "down"; }
 }
 const b64 = s => Uint8Array.from(atob((s + "=".repeat((4 - s.length % 4) % 4)).replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));

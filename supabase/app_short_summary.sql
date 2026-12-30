@@ -15,6 +15,12 @@ begin
   select e.equity into eq_old from short_equity e where e.run = v_run and e.ts::timestamptz <= now() - interval '24 hours' order by e.ts::timestamptz desc limit 1;
   return jsonb_build_object(
     'now', now(),
+    'checks_relaxed', jsonb_typeof(s->'strict_checks') = 'object',
+    'choice', (select jsonb_build_object('id', c->>'id', 'deadline', c->>'deadline', 'options', jsonb_array_length(c->'options'),
+        'picked', exists (select 1 from short_events v where v.kind = 'choice' and v.payload::jsonb->>'id' = c->>'id' and v.n > coalesce((c->>'done_n')::int, 0)),
+        'best', case when jsonb_typeof(b) = 'object' then jsonb_build_object('rule', b->>'rule', 'failed', b->'failed',
+            'train_trades', b->'row'->'train_trades', 'train_net', b->'row'->'train_net_%', 'test_trades', b->'row'->'test_trades', 'test_net', b->'row'->'test_net_%') end)
+      from (select s->'choice' as c, coalesce(s->'choice'->'options'->0, s->'choice'->'near') as b) q where jsonb_typeof(c) = 'object'),
     'search', jsonb_build_object('at', s->>'last_retune_at',
         'decision', case when s->>'last_retune_at' is not null then s->'last_suggestion'->>'decision' end,
         'every_hours', (s->>'retune_every_hours')::numeric,

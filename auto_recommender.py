@@ -5,7 +5,9 @@ Each run:
   1. If a re-tune is due, searches the last 48 hours of 5-minute data for the thresholds
      most likely to end in a net profit after spread (see paper_trading.optimise), and
      switches to them only if they are clearly better than the ones in use.
-     If nothing holds up on the unseen test slice, it stands aside (no new buys).
+     If nothing holds up on the unseen test slice, it asks first: the rules in force carry on for
+     up to choice_wait_hours while you choose to relax the checks, keep the rules or stand aside.
+     With no answer it stands aside (no new buys).
   2. Advances a funded virtual account over the new bars, using whichever thresholds
      are in force. Trades and equity are stored permanently, because raw bars older
      than 48 hours are deleted.
@@ -52,6 +54,10 @@ DEFAULTS = {
     "min_price": 0.00001, "low": 0.0005, "high": 1000000.0, "max_flat": 40,
     "min_improvement_day": 0.1,      # a new set must earn this many more % of the reserve a day
     "no_edge_action": "stand_aside", # stand_aside | keep (when no recommendation holds up)
+    "ask_first": True,               # before standing aside, ask and wait (see _ask)
+    "choice_wait_hours": 1.0,        # how long the rules in force carry on while waiting for an answer
+    "choice": None,                  # the open question and its options
+    "strict_checks": None,           # the checks as they were before the first relaxation, to go back to
     "blend_on": True,                # fold each new recommendation into a running weighted blend (see blend_update)
     "blend_max_n": 30,               # n stops rising here, so each new recommendation keeps at least 1/(max+1) of the weight; 0 = no limit
     "blend": None,                   # {"n": recommendations so far, "vals": blended numbers, "votes": weight per Bitcoin setting}
@@ -198,6 +204,9 @@ class MemoryAutoStore:
     def events(self):
         return [dict(e) for e in self._events]
 
+    def last_event(self, kind):
+        return next((e for e in reversed(self.events()) if e["kind"] == kind), None)
+
     def rules_since(self, after):
         ev = [e for e in self.events() if e["kind"] == "set_params"]
         first = max((e["n"] for e in ev if pd.Timestamp(e["ts"]) <= after), default=0)
@@ -300,6 +309,12 @@ class SqlAutoStore:
         with self.engine.begin() as conn:
             rows = conn.execute(self.text("SELECT n, ts, kind, payload FROM auto_events ORDER BY n")).fetchall()
         return [{"n": r[0], "ts": r[1], "kind": r[2], "payload": json.loads(r[3])} for r in rows]
+
+    def last_event(self, kind):
+        with self.engine.begin() as conn:
+            r = conn.execute(self.text("SELECT n, ts, kind, payload FROM auto_events WHERE kind = :k ORDER BY n DESC LIMIT 1"),
+                             {"k": kind}).fetchone()
+        return None if r is None else {"n": r[0], "ts": r[1], "kind": r[2], "payload": json.loads(r[3])}
 
     def rules_since(self, after):
         """The rule changes that matter from `after` on, without reading the whole event log."""
@@ -624,7 +639,7 @@ def start(store, overrides=None, now=None):
     now, prev = _utc(now), store.get_settings() or {}
     s = {**DEFAULTS, **{k: v for k, v in prev.items() if k in DEFAULTS and k not in ("status",)}, **(overrides or {})}
     s.update(status="running", started_at=_iso(now), run_id=int(prev.get("run_id", 0)) + 1, abort_ts=None,
-             abort_reason="", last_retune_at=None, force_retune=False, blend=None, slots_resolved=0 if not s["slots"] else s["slots_resolved"])
+             abort_reason="", last_retune_at=None, force_retune=False, blend=None, choice=None, slots_resolved=0 if not s["slots"] else s["slots_resolved"])
     store.put_settings(s)
     store.put_account(None)
     store.add_event("start", {"run_id": s["run_id"], "reserve": s["reserve"]}, now)
@@ -705,7 +720,7 @@ def stop(store, now=None):
 def set_manual(store, params, now=None):
     """Use your own thresholds and stop re-tuning until you unlock."""
     s = store.get_settings()
-    s.update(lock_params=True, manual_params=params.to_dict(), manual_pending=True)
+    s.update(lock_params=True, manual_params=params.to_dict(), manual_pending=True, choice=None)
     store.put_settings(s)
     store.add_event("lock", {"params": params.to_dict()}, now)
     return s
@@ -717,6 +732,180 @@ def unlock(store, now=None):
     store.put_settings(s)
     store.add_event("unlock", {}, now)
     return s
+
+
+# ------------------------------------------------------- asking before standing aside
+CHECKS = ("min_trades", "min_test_trades", "require_significant")
+RELAX_LABELS = {"trades": "Accept fewer trades", "certainty": "Accept a less certain profit", "both": "Accept both"}
+
+
+def relaxations(s):
+    """Looser versions of the safety checks. A profit on average, in both periods, is always still required."""
+    now = {"min_trades": int(s["min_trades"]), "min_test_trades": int(s["min_test_trades"]),
+           "require_significant": bool(s["require_significant"])}
+    strict = s.get("strict_checks") or now       # halved once only, however often you relax them
+    fewer = {"min_trades": min(now["min_trades"], max(10, strict["min_trades"] // 2)),
+             "min_test_trades": min(now["min_test_trades"], max(5, strict["min_test_trades"] // 2))}
+    out = {"trades": {**now, **fewer}, "certainty": {**now, "require_significant": False},
+           "both": {**now, **fewer, "require_significant": False}}
+    seen = [now]
+    return {k: v for k, v in out.items() if not (v in seen or seen.append(v))}
+
+
+def _clock(ts):
+    return _utc(ts).tz_convert("Europe/London").strftime("%H:%M")
+
+
+def failed_short(row, need):
+    """The failed checks in as few words as possible, for the phone alert."""
+    low_n = [f"{row[a]} of {need[b]}" for a, b in (("train_trades", "min_trades"), ("test_trades", "min_test_trades")) if row[a] < need[b]]
+    out = [f"too few trades ({' and '.join(low_n)})"] if low_n else []
+    if need["require_significant"] and not (row["train_net_low_95_%"] or 0) > 0:
+        out.append("profit could be luck")
+    if row["test_trades"] and row["test_net_%"] <= 0:
+        out.append("lost money on held-back prices")
+    return out
+
+
+def failed_checks(row, need):
+    """Which safety checks a set of thresholds failed, in plain words, with the figures."""
+    out = []
+    if row["train_trades"] < need["min_trades"]:
+        out.append(f"too few trades to judge ({row['train_trades']}, needs {need['min_trades']})")
+    if need["require_significant"] and not (row["train_net_low_95_%"] or 0) > 0:
+        out.append(f"the profit could be luck (the cautious estimate is {row['train_net_low_95_%'] or 0:+.2f}% a trade, needs to be above 0)")
+    if row["test_trades"] < need["min_test_trades"]:
+        out.append(f"too few trades on the held-back prices ({row['test_trades']}, needs {need['min_test_trades']})")
+    if row["test_trades"] and row["test_net_%"] <= 0:
+        out.append(f"it lost money on the held-back prices ({row['test_net_%']:+.2f}% a trade)")
+    return out
+
+
+def rule_text(v, side="long"):
+    """A set of thresholds in one short line."""
+    n, hold = int(v["min_streak"]), int(v["max_hold"]) * 5
+    gain = f"{v['min_gain']:g}% or more" if v["max_gain"] >= 100 else f"{v['min_gain']:g}% to {v['max_gain']:g}%"
+    out = [f"{v['take_profit']:g}% profit" if v["take_profit"] else "",
+           f"{v['stop_loss']:g}% {'rise' if side == 'short' else 'fall'}" if v["stop_loss"] else "",
+           f"{int(v['exit_after_non_rises']) * 5} min without a {'fall' if side == 'short' else 'rise'}" if v["exit_after_non_rises"] else "",
+           (f"{hold / 60:.3g} hour{'s' if hold != 60 else ''}" if hold >= 60 else f"{hold} min") if hold else ""]
+    btc = {"rising": ", with Bitcoin rising", "not_rising": ", with Bitcoin not rising"}.get(v["btc_filter"], "")
+    return (f"{'short' if side == 'short' else 'buy'} after {n} rise{'s' if n != 1 else ''} in a row adding {gain}{btc}; "
+            f"{'buy back' if side == 'short' else 'sell'} at " + " or ".join(x for x in out if x))
+
+
+def _ask(store, s, found, near, checks, now, in_force):
+    """No rules passed: recommend the most promising ones, say which checks they failed, and ask.
+
+    The question goes in s["choice"]. A new one is also logged as an "ask" event, which becomes a phone alert.
+    """
+    need, side = {k: s[k] for k in CHECKS}, s.get("side", "long")
+
+    def option(k, row):
+        vals = {x: row[x] for x in SPACE}
+        low = dict(checks.get(k) or need)                   # relax only the checks these thresholds failed
+        if row["train_trades"] >= need["min_trades"]:
+            low["min_trades"] = need["min_trades"]
+        if row["test_trades"] >= need["min_test_trades"]:
+            low["min_test_trades"] = need["min_test_trades"]
+        if (row["train_net_low_95_%"] or 0) > 0:
+            low["require_significant"] = need["require_significant"]
+        return {"key": k, "label": RELAX_LABELS.get(k), "checks": low, "vals": vals, "row": row,
+                "rule": rule_text(vals, side), "failed": failed_checks(row, need)}
+
+    options = []
+    for k, row in found.items():
+        if row and not any(o["vals"] == {x: row[x] for x in SPACE} for o in options):
+            options.append(option(k, row))
+    # the one to recommend: as few checks relaxed as possible, then the highest return a day
+    options.sort(key=lambda o: (o["key"] == "both", -o["row"]["train_return_per_day_%"]))
+    content = {"options": options, "near": option("near", near) if near and not options else None, "searched_at": _iso(now)}
+    old = s.get("choice")
+    if old and (old.get("deadline") or not in_force):       # the same question: newer options, same deadline, no second alert
+        s["choice"] = _py({**old, **content})
+        return
+    deadline = _iso(now + pd.Timedelta(hours=float(s["choice_wait_hours"]))) if in_force else None
+    s["choice"] = _py({"id": _iso(now), "asked_at": _iso(now), "deadline": deadline, "done_n": 0, **content})
+    act = "shorting" if side == "short" else "buying"
+    best = options[0] if options else content["near"]
+    if best:
+        why = failed_short(best["row"], need)
+        body = f"The best averaged {best['row']['train_net_%']:+.2f}% a trade but failed: {', '.join(why)}. "
+        body += (f"Relax {'that' if len(why) == 1 else 'those'}? " if options else "I wouldn't relax that. ")
+    else:
+        body = "Nothing came close, so there is nothing to relax. "
+    body += f"Choose by {_clock(deadline)} or new {act} stops." if in_force else f"It isn't {act} for now."
+    title = ("Shorting: no" if side == "short" else "No") + " rules passed the safety checks"
+    store.add_event("ask", {"id": s["choice"]["id"], "deadline": deadline, "title": title, "body": body,
+                            "options": [o["key"] for o in options]}, now)
+
+
+def choose(store, key, now=None):
+    """Answer the open question: an option's key, "keep" (until the next search) or "aside". Applied on the next run.
+
+    Kept as an event, so a run in progress can't overwrite it. It carries the option as it was shown.
+    """
+    c = (store.get_settings() or {}).get("choice")
+    if not c:
+        return None
+    opt = next((o for o in c["options"] if o["key"] == key), None)
+    if opt is None and key not in ("keep", "aside"):
+        raise ValueError(f"unknown option: {key}")
+    pick = {"id": c["id"], "key": key, "option": opt}
+    store.add_event("choice", pick, now)
+    return pick
+
+
+def pending_pick(store, s):
+    """Your answer, if it has not been applied yet."""
+    c, e = s.get("choice"), store.last_event("choice")
+    return e if c and e and e["payload"]["id"] == c["id"] and e["n"] > int(c.get("done_n") or 0) else None
+
+
+def restore_checks(store):
+    """Put the safety checks back as they were before they were relaxed. Used from the next search."""
+    s = store.get_settings()
+    if s.get("strict_checks"):
+        s.update(**s["strict_checks"], strict_checks=None)
+        store.put_settings(s)
+        store.add_event("checks_restored", {k: s[k] for k in CHECKS})
+    return s
+
+
+def _aside(store, s, now):
+    """Stand aside. The options stay open, so the checks can still be relaxed later."""
+    _set_params(store, now, None, [], "aside")
+    s["choice"] = {**s["choice"], "deadline": None}
+    if s.get("last_suggestion"):
+        s["last_suggestion"] = {**s["last_suggestion"], "decision": "stand_aside"}
+
+
+def _apply_pick(store, s, pick, now):
+    key, opt = pick["payload"]["key"], pick["payload"].get("option")
+    if key == "keep":
+        s["choice"] = None
+    elif key == "aside":
+        s["choice"]["done_n"] = pick["n"]
+        if s["choice"].get("deadline"):
+            _aside(store, s, now)
+    else:
+        if not s.get("strict_checks"):
+            s["strict_checks"] = {k: s[k] for k in CHECKS}
+        s.update(**opt["checks"])
+        s["blend"] = blend_update(None, opt["vals"]) if s.get("blend_on", True) else None     # the weighting starts again from these
+        params = Params.from_dict({**_base_params(s).to_dict(), **opt["vals"], "max_reserve": 0.0})
+        _set_params(store, now, params, s["universe"], "relaxed", relaxed=key, peak_coins=opt["row"]["peak_coins"])
+        if not s["slots"] and not s["slots_resolved"]:
+            s["slots_resolved"] = max(1, math.ceil(opt["row"]["peak_coins"] * (1 + s["slots_margin_pct"] / 100)))
+        s["choice"] = None
+        if s.get("last_suggestion"):
+            s["last_suggestion"] = {**s["last_suggestion"], "decision": "relaxed"}
+    store.put_settings(s)
+
+
+def _base_params(s):
+    return Params(entry_delay=int(s["entry_delay"]), fee_pct=float(s["fee_pct"]), default_spread_pct=float(s["default_spread_pct"]),
+                  side=s.get("side", "long"), borrow_pct=float(s.get("borrow_pct", 0.0)))
 
 
 def update_settings(store, **kv):
@@ -741,11 +930,12 @@ def _retune(store, s, close, spreads, now, suggest_only=False):
     slots = int(s["slots"] or s["slots_resolved"] or 0)
     if s.get("objective") != "return":            # recommendations ranked the old way (by win rate) don't carry over
         s["blend"], s["objective"] = None, "return"
-    base = Params(entry_delay=int(s["entry_delay"]), fee_pct=float(s["fee_pct"]), default_spread_pct=float(s["default_spread_pct"]),
-                  side=s.get("side", "long"), borrow_pct=float(s.get("borrow_pct", 0.0)))
+    base = _base_params(s)
+    ask = not suggest_only and s["no_edge_action"] == "stand_aside" and bool(s.get("ask_first", True))
+    checks = relaxations(s) if ask else {}
     res = optimise(close, spreads, coins, base, split_i, n_random=int(s["effort"]), min_trades=int(s["min_trades"]),
                    require_positive=bool(s["require_positive"]), require_significant=bool(s["require_significant"]),
-                   min_test_trades=int(s["min_test_trades"]), slots=slots)
+                   min_test_trades=int(s["min_test_trades"]), slots=slots, relaxed=checks)
     rows = res["rows"]
     good = rows[rows["holds_up"]] if len(rows) else rows
     rec = None if good.empty else _py(good.iloc[0].to_dict())
@@ -760,10 +950,15 @@ def _retune(store, s, close, spreads, now, suggest_only=False):
     decision, vals = "kept", None
     if rec is None:
         decision = "no_recommendation"
-        if not suggest_only and cur is not None and s["no_edge_action"] == "stand_aside":
+        if ask:
+            _ask(store, s, _py(res["relaxed"]), _py(res["near"]), checks, now, cur is not None)
+            if cur is not None:
+                decision = "asking"
+        elif not suggest_only and cur is not None and s["no_edge_action"] == "stand_aside":
             _set_params(store, now, None, [], "aside")
             decision = "stand_aside"
     else:
+        s["choice"] = None                        # rules pass again, so there is nothing left to ask
         vals = {k: rec[k] for k in SPACE}
         if s.get("blend_on", True) and not suggest_only:
             # every valid recommendation counts: n goes up and the blend moves by 1/(n+1)
@@ -851,6 +1046,11 @@ def step(store, load_close, load_spreads, now=None, force_retune=False, log=prin
         return load_close(coins=set(near) | set(BTC_PAIRS))
 
     running = s["status"] == "running"
+    if running and s.get("choice"):
+        pick = pending_pick(store, s)
+        if pick:
+            _apply_pick(store, s, pick, now)
+            log(f"your choice: {pick['payload']['key']}")
     last = s.get("last_retune_at")
     overdue = last is None or (now - pd.Timestamp(last)).total_seconds() / 3600 >= s["retune_every_hours"]
     due = running and not s["lock_params"] and (force_retune or s["force_retune"] or overdue)
@@ -887,6 +1087,12 @@ def step(store, load_close, load_spreads, now=None, force_retune=False, log=prin
             out["decision"] = _retune(store, s, close_full, load_spreads(), now, suggest_only=bool(s["lock_params"]))
             s = store.get_settings()
             log(f"re-tune: {out['decision']}")
+    waiting = (s.get("choice") or {}).get("deadline")
+    if running and waiting and now >= pd.Timestamp(waiting):
+        if pending_pick(store, s) is None:                            # an answer given during this run is applied on the next one
+            _aside(store, s, now)
+            store.put_settings(s)
+            log("no answer in time: standing aside")
 
     slots = int(s["slots"] or s["slots_resolved"] or 0)
     acct = store.get_account()

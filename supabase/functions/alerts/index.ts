@@ -1,5 +1,6 @@
 // Sends the Home Screen page's push alerts. Run every 5 minutes by pg_cron, so it keeps
-// working if the GitHub collector stops. Alerts: abort rules, collector stale, daily P&L.
+// working if the GitHub collector stops. Alerts: abort rules, no rules
+// passing the safety checks (a choice to make), collector stale, daily P&L.
 // The abort and daily alerts are sent for the buying and the shorting recommender separately.
 import webpush from "npm:web-push@3.6.7";
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
@@ -90,6 +91,17 @@ async function recommenderAlerts(subs: Sub[], book: Book, s: any): Promise<strin
     const title = ev.kind === "abort" ? book.abort : book.stop;
     const fresh = subs.filter((x) => new Date(x.created_at) <= at);
     if (await once(`${book.id}evt:${ev.n}:${ev.ts}`, fresh, title, reason || "Paper account abort rule triggered.")) sent.push(title);
+  }
+
+  // No rules passed the safety checks: the recommender wrote the question itself. Only while it still matters.
+  const { data: asks, error: ae } = await db.from(book.events).select("n, ts, payload")
+    .eq("kind", "ask").order("n", { ascending: false }).limit(1);
+  if (ae) throw ae;
+  for (const ev of asks ?? []) {
+    const q = JSON.parse(ev.payload);
+    const until = q.deadline ? new Date(q.deadline) : new Date(new Date(ev.ts).getTime() + 3 * 3600e3);
+    if (until < new Date() || s.choice?.id !== q.id || s.choice?.picked) continue;
+    if (await once(`${book.id}ask:${ev.n}:${ev.ts}`, subs, q.title, q.body)) sent.push(q.title);
   }
 
   // Daily profit and loss summary
