@@ -559,14 +559,33 @@ def _significant(st):
     return st["n"] > 1 and st["sd"] == st["sd"] and st["mean"] - 1.96 * st["sd"] / math.sqrt(st["n"]) > 0
 
 
+def return_per_day(t, split_i, slots=0):
+    """Cautious return on the reserve, in % per day, over the training period.
+
+    Each trade counts at the pessimistic end of the 95% range of the average net return, times the
+    number of trades a day, divided by the number of stakes the reserve must be split into (the
+    most coins held at once, or the account's fixed number of slots if that is larger).
+    """
+    st = _arr_stats(t, t["e"] < split_i)
+    if st["n"] < 2 or split_i <= 0:
+        return None
+    sel = (t["e"] < split_i) & ~t["open"]
+    held = np.zeros(int(t["x"][sel].max()) + 2)
+    np.add.at(held, t["e"][sel], 1)
+    np.add.at(held, t["x"][sel] + 1, -1)
+    stakes = max(int(np.cumsum(held).max()), int(slots), 1)
+    low = st["mean"] - 1.96 * st["sd"] / math.sqrt(st["n"])
+    return float(low * st["n"] / (split_i / 288) / stakes)
+
+
 def optimise(close, spreads, coins, base, split_i, n_random=300, min_trades=30,
              require_positive=True, seed=7, top=10, progress=None,
-             require_significant=False, min_test_trades=10):
-    """Search for thresholds that maximise the chance a trade ends in a net profit.
+             require_significant=False, min_test_trades=10, slots=0):
+    """Search for thresholds that maximise the return on the reserve over time, after costs.
 
-    Candidates are scored on the TRAINING period (entries before bar split_i) by the
-    lower 95% bound of the win rate, which stops a lucky handful of trades from
-    winning. They must have at least min_trades training trades, and (optionally)
+    Candidates are scored on the TRAINING period (entries before bar split_i) by
+    return_per_day, whose use of the lower 95% bound stops a lucky handful of trades
+    from winning. They must have at least min_trades training trades, and (optionally)
     a positive average net return. The best are then shown on the TEST period
     (entries from split_i onward), which the search never used for scoring.
     """
@@ -586,7 +605,7 @@ def optimise(close, spreads, coins, base, split_i, n_random=300, min_trades=30,
         ok = (tr["n"] >= min_trades and (not require_positive or tr["mean"] > 0)
               and (not require_significant or _significant(tr)))
         seen[key] = {"vals": vals, "train": tr, "test": te,
-                     "score": wilson_lower(tr["wins"], tr["n"]) if ok else None}
+                     "score": return_per_day(t, split_i, slots) if ok else None}
         return seen[key]
 
     total = n_random + 2 * 3 * 2 * len(keys)
@@ -632,7 +651,8 @@ def optimise(close, spreads, coins, base, split_i, n_random=300, min_trades=30,
         rows.append({
             "rank": rank, **r["vals"],
             "train_trades": tr["n"], "train_win_%": round(tr["win"], 1),
-            "train_win_lower_95_%": round(100 * r["score"], 1), "train_net_%": round(tr["mean"], 3),
+            "train_return_per_day_%": round(r["score"], 3),
+            "train_win_lower_95_%": round(100 * wilson_lower(tr["wins"], tr["n"]), 1), "train_net_%": round(tr["mean"], 3),
             "train_net_low_95_%": round(tr["mean"] - 1.96 * tr["sd"] / math.sqrt(tr["n"]), 3) if tr["n"] > 1 else None,
             "avg_win_%": round(tr["avg_win"], 3), "avg_loss_%": round(tr["avg_loss"], 3),
             "test_trades": te["n"], "test_win_%": round(te["win"], 1) if te["n"] else None,
@@ -671,14 +691,15 @@ def _scan_exit(c, e, p, sp=0.0):
     return n - 1, "open"
 
 
-def score_params(close, spreads, coins, p, split_i, min_trades=30, require_positive=True, require_significant=False):
+def score_params(close, spreads, coins, p, split_i, min_trades=30, require_positive=True, require_significant=False,
+                 slots=0):
     """Score one parameter set the same way optimise() scores its candidates."""
     t = fast_trades(prepare(close, coins), spreads, p)
     tr = _arr_stats(t, t["e"] < split_i)
     te = _arr_stats(t, t["e"] >= split_i)
     ok = (tr["n"] >= min_trades and (not require_positive or tr["mean"] > 0)
           and (not require_significant or _significant(tr)))
-    return {"train": tr, "test": te, "score": wilson_lower(tr["wins"], tr["n"]) if ok else None}
+    return {"train": tr, "test": te, "score": return_per_day(t, split_i, slots) if ok else None}
 
 
 def run_account(close, spreads, schedule, start_ts, reserve, slots, floor_pct=0.0,

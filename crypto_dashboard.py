@@ -761,8 +761,8 @@ with tab4:
                     ignore_index=True)
             st.dataframe(tbl, use_container_width=True, hide_index=True)
             m = st.columns(4)
-            if pay.get("train_win_lower_95") is not None:
-                m[0].metric("Win rate when adopted (lower 95%)", f"{pay['train_win_lower_95']:.1f}%")
+            if pay.get("train_return_per_day") is not None:
+                m[0].metric("Return per day when adopted (cautious)", f"{pay['train_return_per_day']:+.2f}%")
             if pay.get("test_net_pct") is not None:
                 m[1].metric("Net return/trade on its test slice", f"{pay['test_net_pct']:+.3f}%")
             if pay.get("peak_coins") is not None:
@@ -916,10 +916,10 @@ def _auto_form(prefix, d, fresh):
         c2.warning("Rule 1 should sit above rule 2, otherwise it never trips first.")
     out["retune_every_hours"] = c3.number_input(
         "Re-tune every (hours)", 1.0, 720.0, float(d["retune_every_hours"]), 1.0, key=f"{prefix}_retune")
-    out["min_improvement_pts"] = c3.number_input(
-        "New thresholds must beat the current ones by (points)", 0.0, 50.0, float(d["min_improvement_pts"]), 0.5,
+    out["min_improvement_day"] = c3.number_input(
+        "New thresholds must earn more per day by (% of reserve)", 0.0, 50.0, min(float(d["min_improvement_day"]), 50.0), 0.05,
         key=f"{prefix}_improve",
-        help="Stops it flip-flopping between near-identical thresholds. Measured on the lower 95% bound of the win rate.")
+        help="Stops it flip-flopping between near-identical thresholds. Measured on the cautious return per day.")
     out["blend_on"] = c3.checkbox(
         "Weight each new recommendation against the earlier ones", bool(d.get("blend_on", True)), key=f"{prefix}_blend",
         help="Each valid recommendation raises a count n. The thresholds in use become the old blend x n/(n+1) plus the new "

@@ -44,7 +44,7 @@ DEFAULTS = {
     "follow_mode": "all",            # all | only | except: which coins the recommender looks at
     "follow_coins": [],              # the coins picked for "only" or "except"
     "min_price": 0.00001, "low": 0.0005, "high": 1000000.0, "max_flat": 40,
-    "min_improvement_pts": 2.0,      # a new set of thresholds must beat the current ones by this much
+    "min_improvement_day": 0.1,      # a new set must earn this many more % of the reserve a day
     "no_edge_action": "stand_aside", # stand_aside | keep (when no recommendation holds up)
     "blend_on": True,                # fold each new recommendation into a running weighted blend (see blend_update)
     "blend_max_n": 30,               # n stops rising here, so each new recommendation keeps at least 1/(max+1) of the weight; 0 = no limit
@@ -536,10 +536,13 @@ def _retune(store, s, close, spreads, now, suggest_only=False):
                                    "recommended_row": None, "current_score": None, "coins": 0, "bars": len(close)}, now)
         return "no_coins_to_follow"
     split_i = int(len(close) * s["train_share"] / 100)
+    slots = int(s["slots"] or s["slots_resolved"] or 0)
+    if s.get("objective") != "return":            # recommendations ranked the old way (by win rate) don't carry over
+        s["blend"], s["objective"] = None, "return"
     base = Params(entry_delay=int(s["entry_delay"]), fee_pct=float(s["fee_pct"]), default_spread_pct=float(s["default_spread_pct"]))
     res = optimise(close, spreads, coins, base, split_i, n_random=int(s["effort"]), min_trades=int(s["min_trades"]),
                    require_positive=bool(s["require_positive"]), require_significant=bool(s["require_significant"]),
-                   min_test_trades=int(s["min_test_trades"]))
+                   min_test_trades=int(s["min_test_trades"]), slots=slots)
     rows = res["rows"]
     good = rows[rows["holds_up"]] if len(rows) else rows
     rec = None if good.empty else _py(good.iloc[0].to_dict())
@@ -549,8 +552,8 @@ def _retune(store, s, close, spreads, now, suggest_only=False):
     cur_score = None
     if cur is not None:
         sc = score_params(close, spreads, coins, cur, split_i, int(s["min_trades"]), bool(s["require_positive"]),
-                          bool(s["require_significant"]))
-        cur_score = None if sc["score"] is None else 100 * sc["score"]
+                          bool(s["require_significant"]), slots=slots)
+        cur_score = sc["score"]
 
     decision, vals = "kept", None
     if rec is None:
@@ -568,13 +571,13 @@ def _retune(store, s, close, spreads, now, suggest_only=False):
             same = cur is not None and all(getattr(cur, k) == bvals[k] for k in SPACE)
             bp = Params.from_dict({**base.to_dict(), **bvals, "max_reserve": 0.0})
             sc = score_params(close, spreads, coins, bp, split_i, int(s["min_trades"]), bool(s["require_positive"]),
-                              bool(s["require_significant"]))
+                              bool(s["require_significant"]), slots=slots)
             if same:
                 decision = "kept_same"
             elif sc["score"] is None:
                 decision = "blend_not_viable"          # the blend itself fails the safeguards on this data: keep what is running
             else:
-                _set_params(store, now, bp, coins, "auto", train_win_lower_95=100 * sc["score"],
+                _set_params(store, now, bp, coins, "auto", train_return_per_day=sc["score"],
                             test_net_pct=sc["test"].get("mean"), peak_coins=rec["peak_coins"],
                             blended=True, blend_n=state["n"], blend_count=state["count"], raw_recommendation=vals)
                 decision = "adopted"
@@ -583,14 +586,14 @@ def _retune(store, s, close, spreads, now, suggest_only=False):
             vals = {**vals, "_blended": bvals, "_n": state["n"], "_count": state["count"]}
         else:
             same = cur is not None and all(getattr(cur, k) == vals[k] for k in SPACE)
-            improvement = rec["train_win_lower_95_%"] - (cur_score if cur_score is not None else -1e9)
+            improvement = rec["train_return_per_day_%"] - (cur_score if cur_score is not None else -1e9)
             if suggest_only:
                 decision = "suggestion_only"
             elif same:
                 decision = "kept_same"
-            elif cur is None or cur_score is None or improvement >= s["min_improvement_pts"]:
+            elif cur is None or cur_score is None or improvement >= s["min_improvement_day"]:
                 params = Params.from_dict({**base.to_dict(), **vals, "max_reserve": 0.0})
-                _set_params(store, now, params, coins, "auto", train_win_lower_95=rec["train_win_lower_95_%"],
+                _set_params(store, now, params, coins, "auto", train_return_per_day=rec["train_return_per_day_%"],
                             test_net_pct=rec["test_net_%"], peak_coins=rec["peak_coins"])
                 decision = "adopted"
                 if not s["slots"] and not s["slots_resolved"]:
