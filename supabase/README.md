@@ -7,3 +7,4 @@
 
 The database objects were created as migrations `push_alerts` and `push_alerts_schedule`.
 Migration `app_summary_current_rules` added `rules` (the thresholds in force) to `app_summary`.
+Migration `app_summary_last_search` added `search` (time and outcome of the last re-tune).

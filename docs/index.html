@@ -36,7 +36,7 @@ svg{width:100%;height:64px;display:block}svg[hidden]{display:none}
     <div style="margin-top:10px"><button id="enable" hidden>Enable notifications</button><button id="disable" class="quiet" hidden>Turn off on this phone</button></div>
   </section>
   <section><h2>Paper account</h2><div class="big" id="equity">–</div><div id="change" class="mute"></div><div id="status"></div><svg id="curve" viewBox="0 0 100 40" preserveAspectRatio="none" role="img" aria-label="Account value over 48 hours"></svg></section>
-  <section><h2>Current rules</h2><div id="ruleInfo" class="mute"></div><div id="buyRules"></div><div id="sellRules"></div><div id="ruleNote" class="mute"></div></section>
+  <section><h2>Current rules</h2><div id="ruleInfo" class="mute"></div><div id="ruleTimes"></div><div id="searchNote" class="mute"></div><div id="buyRules"></div><div id="sellRules"></div><div id="ruleNote" class="mute"></div></section>
   <section><h2>Open positions</h2><div id="open" class="mute">None</div></section>
   <section><h2>Closed trades</h2><div id="totals" class="mute"></div><div id="trades" class="mute">None yet</div></section>
   <section><h2>Events</h2><div id="events" class="mute">None yet</div></section>
@@ -73,14 +73,30 @@ function ruleGroup(el, title, items) {
   rows(el, items, ""); if (!items.length) return;
   const h = document.createElement("h3"); h.textContent = title; el.prepend(h);
 }
+const FOUND = {adopted:"The last search changed the rules.", kept_same:"The last search kept the same rules.",
+  kept_current_close_enough:"The last search kept the rules, as the new ones weren't enough better.", blend_not_viable:"The last search kept the rules, as the new mix failed the safety checks.",
+  no_recommendation:"The last search found no rules that passed the safety checks.", stand_aside:"The last search found no rules that passed, so buying is on hold.",
+  no_coins_to_follow:"The last search found no coins to follow.", suggestion_only:"The last search only made a suggestion, as your own rules are locked."};
+function showTimes(s) {
+  const r = s.rules, q = s.search || {}, off = ["stopped", "aborted"].includes(s.status), t = [];
+  if (!off && r && r.source !== "start") t.push(["Rules last changed", when(r.since)]);
+  if (!off && q.at) t.push(["Last search", when(q.at)]);
+  if (!off && q.at && !q.locked && s.status === "running") {
+    const next = new Date(q.at).getTime() + q.every_hours * 3600e3;
+    t.push(["Next search", next <= Date.now() ? "Due now" : "About " + when(next)]);
+  }
+  rows($("ruleTimes"), t, "");
+  $("searchNote").textContent = off || !q.at ? "" : FOUND[q.decision] || "";
+}
 function showRules(s) {
+  showTimes(s);
   const r = s.rules, off = ["stopped", "aborted"].includes(s.status), p = !off && r ? r.params : null;
   $("ruleNote").textContent = "";
   if (!p) {
     $("ruleInfo").textContent = off ? "None in use. The recommender isn't running." : NO_RULES[r && r.source] || "None in use.";
     ruleGroup($("buyRules"), "", []); ruleGroup($("sellRules"), "", []); return;
   }
-  $("ruleInfo").textContent = `${SOURCES[r.source] || "In use"} · since ${when(r.since)}` + (r.coins ? ` · ${r.coins} coins watched` : "");
+  $("ruleInfo").textContent = (SOURCES[r.source] || "In use") + (r.coins ? ` · ${r.coins} coins watched` : "");
   const buy = [["Rises in a row", `${p.min_streak} or more (${mins(p.min_streak)})`],
                ["Gain over those rises", p.max_gain >= 100 ? `${pct(p.min_gain)} or more` : `${pct(p.min_gain)} to ${pct(p.max_gain)}`]];
   if (p.btc_filter !== "any") buy.push(["Bitcoin over the same time", p.btc_filter === "rising" ? "Rising" : "Not rising"]);
