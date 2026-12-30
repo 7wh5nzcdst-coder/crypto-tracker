@@ -146,6 +146,8 @@ def transitions(_close, stamp, max_k):
     next_pct   % change of this bar
     further_pct  % the price rises from here before the streak breaks
                  (0 if this bar is not a rise)
+    m30_pct      % change over the next 30 minutes (6 bars)
+    h1_pct       % change over the next hour (12 bars)
     """
     parts = []
     btc = (
@@ -172,6 +174,13 @@ def transitions(_close, stamp, max_k):
             further = (c[idx + fwd] / c[idx] - 1) * 100
             btc_gain = (btc[idx] / btc[start] - 1) * 100
         further = np.where(idx + fwd >= n, np.nan, further)   # run may still be going
+        ahead = {}
+        for name, bars in (("m30_pct", 6), ("h1_pct", 12)):   # NaN where that much time hasn't passed yet
+            v = np.full(n, np.nan)
+            if n >= bars:
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    v[: n - bars + 1] = (c[bars : n + 1] / c[: n - bars + 1] - 1) * 100
+            ahead[name] = v
         valid = ~np.isnan(d) & ~np.isnan(gain)
         parts.append(
             pd.DataFrame(
@@ -182,6 +191,8 @@ def transitions(_close, stamp, max_k):
                     "gain_pct": gain[valid].astype("float32"),
                     "next_pct": nxt[valid].astype("float32"),
                     "further_pct": further[valid].astype("float32"),
+                    "m30_pct": ahead["m30_pct"][valid].astype("float32"),
+                    "h1_pct": ahead["h1_pct"][valid].astype("float32"),
                     "btc_gain_pct": btc_gain[valid].astype("float32"),
                     "up": ups[valid].astype(int),
                     "flat": (d == 0)[valid].astype(int),
@@ -204,7 +215,13 @@ def summarise(sub):
     fur = sub["further_pct"].dropna()
     rises = nxt[nxt > 0]
     cont = fur[fur > 0]
+    ahead = {}
+    for name in ("m30", "h1"):
+        v = sub[f"{name}_pct"].dropna()
+        ahead.update({f"{name}_n": len(v), f"{name}_p_up": 100 * (v > 0).mean() if len(v) else np.nan,
+                      f"{name}_mean": v.mean(), f"{name}_median": v.median()})
     return {
+        **ahead,
         "n": len(sub),
         "p_up": 100 * sub["up"].mean(),
         "next_median": nxt.median(),
@@ -1326,6 +1343,8 @@ with tab3:
                     "typical_next_bar_%": round(sm["next_median"], 3) if sm else None,
                     "typical_further_gain_%": round(sm["further_median"], 3) if sm else None,
                     "similar_n": sm["n"] if sm else 0,
+                    "avg_next_30m_%": round(sm["m30_mean"], 3) if sm else None,
+                    "avg_next_1h_%": round(sm["h1_mean"], 3) if sm else None,
                     "btc_corr": rel.loc[p, "btc_corr"] if rel is not None and p in rel.index else None,
                     "btc_change_same_period_%": r["btc_change_same_period_%"],
                     "current_up_streak": int(r["current_up_streak"]),
@@ -1377,6 +1396,26 @@ with tab3:
                 f"was {sm['rise_median']:.3f}%, and streaks that carried on added a "
                 f"median of {sm['cont_median']:.3f}% before breaking."
             )
+            st.markdown("**Over the next 30 minutes and hour**")
+            every = summarise(t_up)
+            ahead_rows = []
+            for label, key in (("Next 30 minutes", "m30"), ("Next hour", "h1")):
+                ahead_rows.append(
+                    {
+                        "period": label,
+                        "cases": sm[f"{key}_n"],
+                        "chance price is higher %": round(sm[f"{key}_p_up"], 1),
+                        "average change %": round(sm[f"{key}_mean"], 3),
+                        "typical (median) change %": round(sm[f"{key}_median"], 3),
+                        "average after any streak %": round(every[f"{key}_mean"], 3),
+                    }
+                )
+            st.dataframe(pd.DataFrame(ahead_rows), use_container_width=True, hide_index=True)
+            st.caption(
+                "Change in price from the moment the streak looked like this to 30 minutes or an hour later, "
+                "whether or not the streak carried on. Spread and fees are not taken off. Neighbouring cases "
+                "overlap in time, so there is less independent evidence than the case count suggests."
+            )
             if rel is not None:
                 cmp_rows = []
                 for label, mask in [
@@ -1420,6 +1459,8 @@ with tab3:
                     "next bar 25th-75th %": f"{sm_b['next_p25']:+.2f} to {sm_b['next_p75']:+.2f}",
                     "further gain median %": round(sm_b["further_median"], 3),
                     "further gain mean %": round(sm_b["further_mean"], 3),
+                    "average next 30 min %": round(sm_b["m30_mean"], 3),
+                    "average next hour %": round(sm_b["h1_mean"], 3),
                 }
             )
         if rows:
@@ -1480,6 +1521,8 @@ with tab3:
                 "Chance next bar rises (%)",
                 "Typical next bar move (median %)",
                 "Typical further gain (median %)",
+                "Average change over next 30 minutes (%)",
+                "Average change over next hour (%)",
                 "Number of cases",
             ],
         )
@@ -1498,6 +1541,12 @@ with tab3:
             nx = tg["next_pct"].to_numpy()
             fu = tg["further_pct"].to_numpy()
             bb = tg["bar"].to_numpy()
+            a30 = tg["m30_pct"].to_numpy()
+            a60 = tg["h1_pct"].to_numpy()
+
+            def mean_of(v):
+                v = v[~np.isnan(v)]
+                return float(v.mean()) if len(v) else np.nan
             half = np.median(bb)
             K = [1, 2, 3, 4, 5, 6, 8, 10, 12]
             G = [0.25, 0.5, 1, 2, 3, 5, 10]
@@ -1519,6 +1568,7 @@ with tab3:
                     "m": m, "n": n_, "p": 100 * uu[m].mean(),
                     "next": float(np.median(nx[m])),
                     "further": float(np.median(f_)) if len(f_) else np.nan,
+                    "m30": mean_of(a30[m]), "h1": mean_of(a60[m]),
                 }
 
             cells = {(ki, gi): cell(ki, gi) for ki in range(len(K)) for gi in range(len(G))}
@@ -1527,6 +1577,8 @@ with tab3:
                 "Chance next bar rises (%)": ("p", base_p, 6.0, "{:.1f}"),
                 "Typical next bar move (median %)": ("next", 0.0, 0.05, "{:.3f}"),
                 "Typical further gain (median %)": ("further", 0.0, 0.1, "{:.3f}"),
+                "Average change over next 30 minutes (%)": ("m30", 0.0, 0.3, "{:.3f}"),
+                "Average change over next hour (%)": ("h1", 0.0, 0.5, "{:.3f}"),
                 "Number of cases": ("n", None, None, "{:,.0f}"),
             }[gmetric]
 
@@ -1583,6 +1635,8 @@ with tab3:
                         "P(next up) %": round(c_["p"], 1),
                         "next bar median %": round(c_["next"], 3),
                         "further gain median %": round(c_["further"], 3),
+                        "average next 30 min %": round(c_["m30"], 3),
+                        "average next hour %": round(c_["h1"], 3),
                         "P(up) earlier half %": round(100 * uu[e_].mean(), 1) if e_.sum() >= 10 else None,
                         "P(up) later half %": round(100 * uu[l_].mean(), 1) if l_.sum() >= 10 else None,
                         "later-half cases": int(l_.sum()),
