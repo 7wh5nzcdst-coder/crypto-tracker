@@ -15,20 +15,22 @@ import traceback
 
 
 def post_collect(engine, now=None, log=print):
-    from auto_recommender import SharedCloses, SqlAutoStore, sql_loaders, sql_universe, step
+    from auto_recommender import SharedCloses, SharedSpreads, SqlAutoStore, sql_loaders, sql_universe, step
     from retention import SqlStore, roll_up
 
     out = {}
     load_close, load_spreads = sql_loaders(engine)
-    load_close = SharedCloses(load_close)        # both recommenders use one read of the prices
+    # both recommenders use one read of the prices, spreads and coin list
+    load_close, load_spreads, load_universe = SharedCloses(load_close), SharedSpreads(load_spreads), sql_universe(engine)
     try:
-        out["auto"] = step(SqlAutoStore(engine), load_close, load_spreads, now=now, log=log)
+        out["auto"] = step(SqlAutoStore(engine), load_close, load_spreads, now=now, log=log,
+                           load_universe=load_universe)
     except Exception:
         log("automation step failed (collection is unaffected):\n" + traceback.format_exc())
         out["auto"] = "error"
     try:
         out["short"] = step(SqlAutoStore(engine, "short"), load_close, load_spreads, now=now,
-                            log=lambda m: log(f"shorting: {m}"), load_universe=sql_universe(engine))
+                            log=lambda m: log(f"shorting: {m}"), load_universe=load_universe)
     except Exception:
         log("shorting step failed (everything else is unaffected):\n" + traceback.format_exc())
         out["short"] = "error"

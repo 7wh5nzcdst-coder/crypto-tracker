@@ -21,7 +21,6 @@ POST_COLLECT=0 to skip that step.
 The paper-trading tab averages these to estimate the cost of buying then selling.
 """
 
-import json
 import os
 import threading
 import time
@@ -150,8 +149,8 @@ def summarised_until(engine):
     """Bars before this time were rolled into summaries and deleted; do not re-insert them."""
     try:
         with engine.connect() as conn:
-            row = conn.execute(text("SELECT value FROM retention_state WHERE key = 'state'")).fetchone()
-        wm = json.loads(row[0]).get("watermark") if row else None
+            row = conn.execute(text("SELECT CAST(value AS json)->>'watermark' FROM retention_state WHERE key = 'state'")).fetchone()
+        wm = row[0] if row else None
         return datetime.fromisoformat(wm) if wm else None
     except Exception:                          # table not created yet
         return None

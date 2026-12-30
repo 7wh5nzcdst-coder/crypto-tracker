@@ -162,6 +162,11 @@ def rollup_chunk(candles, spreads, a, b, carry, last_data_ts=None):
     return hourly, stats, new_carry
 
 
+# [other databases, Postgres]
+WATERMARK_SQL = ("SELECT json_extract(value, '$.watermark') FROM retention_state WHERE key = 'state'",
+                 "SELECT CAST(value AS json)->>'watermark' FROM retention_state WHERE key = 'state'")
+
+
 class MemoryStore:
     """In-memory stand-in with the same interface as SqlStore (used for tests)."""
 
@@ -172,6 +177,9 @@ class MemoryStore:
 
     def state(self):
         return json.loads(json.dumps(self._state))
+
+    def watermark(self):
+        return self._state["watermark"]
 
     def oldest_ts(self):
         return self.candles_df["ts"].min() if len(self.candles_df) else None
@@ -202,6 +210,9 @@ def roll_up(store, now=None, keep_hours=KEEP_HOURS, chunk_hours=24, log=print):
     now = pd.Timestamp.now(tz="UTC") if now is None else pd.Timestamp(now)
     now = now.tz_localize("UTC") if now.tzinfo is None else now.tz_convert("UTC")
     boundary = (now - pd.Timedelta(hours=keep_hours)).floor("h")
+    mark = store.watermark()
+    if mark and pd.Timestamp(mark) >= boundary:                  # nothing is old enough yet
+        return {"hours_rolled": 0, "hourly_rows": 0, "watermark": pd.Timestamp(mark)}
     st = store.state()
     wm = pd.Timestamp(st["watermark"]) if st["watermark"] else None
     if wm is None:
@@ -251,6 +262,11 @@ class SqlStore:
     def state(self):
         rows = self._rows("SELECT value FROM retention_state WHERE key = 'state'", {})
         return json.loads(rows[0][0]) if rows else {"watermark": None, "carry": {}}
+
+    def watermark(self):
+        """How far the summaries go, without reading the rest of the saved state (about 80 KB)."""
+        rows = self._rows(WATERMARK_SQL[self.engine.dialect.name == "postgresql"], {})
+        return rows[0][0] if rows else None
 
     def oldest_ts(self):
         rows = self._rows("SELECT MIN(ts) FROM crypto_5m", {})

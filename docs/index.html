@@ -84,17 +84,19 @@ const FOUND = {adopted:"The last search changed the rules.", kept_same:"The last
 function showTimes(s) {
   const r = s.rules, q = s.search || {}, off = ["stopped", "aborted"].includes(s.status), t = [];
   if (!off && r && r.source !== "start") t.push(["Rules last changed", when(r.since)]);
-  if (!off && q.at) t.push(["Last search", when(q.at)]);
-  if (!off && q.at && !q.locked && s.status === "running") {
+  if (!off && (q.at || short)) t.push(["Last search", q.at ? when(q.at) : "None yet"]);
+  if (!off && short && q.locked) t.push(["Next search", "Off, as the rules are locked"]);
+  else if (!off && short && !q.at && s.status === "running") t.push(["Next search", "At the next price update"]);
+  else if (!off && q.at && !q.locked && s.status === "running") {
     const next = new Date(q.at).getTime() + q.every_hours * 3600e3;
     t.push(["Next search", next <= Date.now() ? "Due now" : "About " + when(next)]);
   }
   rows($("ruleTimes"), t, "");
-  $("searchNote").textContent = off || !q.at ? "" : FOUND[q.decision] || "";
+  const note = off || !q.at ? "" : FOUND[q.decision] || "";
+  $("searchNote").textContent = short ? note.replace("buying is on hold", "shorting is on hold") : note;
 }
 function showRules(s) {
   showTimes(s);
-  if (short) $("searchNote").textContent = "";
   const r = s.rules, off = ["stopped", "aborted"].includes(s.status), p = !off && r ? r.params : null;
   $("ruleNote").textContent = "";
   if (!p) {

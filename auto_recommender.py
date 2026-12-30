@@ -199,7 +199,14 @@ class MemoryAutoStore:
         return [dict(e) for e in self._events]
 
     def rules_since(self, after):
-        return _rules_since(self.events(), after)
+        ev = [e for e in self.events() if e["kind"] == "set_params"]
+        first = max((e["n"] for e in ev if pd.Timestamp(e["ts"]) <= after), default=0)
+        return [e for e in ev if e["n"] >= first]
+
+    def run_has_rules(self):
+        ev = self.events()
+        first = max((i for i, e in enumerate(ev) if e["kind"] == "start"), default=0)
+        return any(e["kind"] == "set_params" and e["payload"].get("params") for e in ev[first:])
 
     def add_trades(self, run, trades):
         for t in trades:
@@ -218,12 +225,6 @@ class MemoryAutoStore:
         df = pd.DataFrame(rows, columns=["ts", "equity", "open_positions"])
         df["ts"] = pd.to_datetime(df["ts"], utc=True)
         return df
-
-
-def _rules_since(events, after):
-    ev = [e for e in events if e["kind"] == "set_params"]
-    first = max((e["n"] for e in ev if pd.Timestamp(e["ts"]) <= after), default=0)
-    return [e for e in ev if e["n"] >= first]
 
 
 class SqlAutoStore:
@@ -302,12 +303,21 @@ class SqlAutoStore:
 
     def rules_since(self, after):
         """The rule changes that matter from `after` on, without reading the whole event log."""
+        when = "CAST(ts AS timestamptz)" if self.engine.dialect.name == "postgresql" else "ts"
         with self.engine.begin() as conn:
-            times = conn.execute(self.text("SELECT n, ts FROM auto_events WHERE kind = 'set_params' ORDER BY n")).fetchall()
-            first = max((r[0] for r in times if pd.Timestamp(r[1]) <= after), default=0)
-            rows = conn.execute(self.text("SELECT n, ts, kind, payload FROM auto_events WHERE kind = 'set_params' AND n >= :n "
-                                          "ORDER BY n"), {"n": first}).fetchall()
+            rows = conn.execute(self.text(
+                "SELECT n, ts, kind, payload FROM auto_events WHERE kind = 'set_params' AND n >= "
+                f"COALESCE((SELECT MAX(n) FROM auto_events WHERE kind = 'set_params' AND {when} <= :a), 0) ORDER BY n"),
+                {"a": _iso(after)}).fetchall()
         return [{"n": r[0], "ts": r[1], "kind": r[2], "payload": json.loads(r[3])} for r in rows]
+
+    def run_has_rules(self):
+        """Whether any thresholds have been set since the current run started."""
+        with self.engine.begin() as conn:
+            n = conn.execute(self.text(
+                "SELECT COUNT(*) FROM auto_events WHERE kind = 'set_params' AND payload NOT LIKE '{\"params\": null%' "
+                "AND n >= COALESCE((SELECT MAX(n) FROM auto_events WHERE kind = 'start'), 0)")).scalar()
+        return n > 0
 
     def add_trades(self, run, trades):
         with self.engine.begin() as conn:
@@ -346,6 +356,53 @@ class SqlAutoStore:
 
 
 # ------------------------------------------------------------------- data loaders
+def read_closes(engine, since=None, coins=None):
+    """Closes on a complete 5-minute grid, one column per coin (gaps left empty).
+
+    Supabase's free plan limits how much is read each month. So Postgres sends one packed line per coin
+    instead of a row for every price, which is about a fifth of the size.
+    """
+    from sqlalchemy import text
+    where, args = [], {}
+    if since is not None:
+        where.append("ts >= :c")
+        args["c"] = _iso(since)
+    if coins is not None:
+        names = {f"p{i}": c for i, c in enumerate(sorted(coins))}
+        where.append(f"product IN ({', '.join(':' + k for k in names) or 'NULL'})")
+        args.update(names)
+    cond = " WHERE " + " AND ".join(where) if where else ""
+    if engine.dialect.name != "postgresql":
+        with engine.begin() as conn:
+            rows = conn.execute(text("SELECT product, ts, close FROM crypto_5m" + cond), args).fetchall()
+        if not rows:
+            return pd.DataFrame()
+        df = pd.DataFrame([tuple(r) for r in rows], columns=["product", "ts", "close"])
+        df["ts"] = pd.to_datetime(df["ts"], utc=True)
+        wide = df.pivot_table(index="ts", columns="product", values="close", aggfunc="last")
+        return wide.reindex(pd.date_range(wide.index.min(), wide.index.max(), freq="5min"))
+    base = (_utc(since) if since is not None else _utc() - pd.Timedelta(days=3)).floor("5min")
+    args["b"] = int(base.timestamp())
+    with engine.begin() as conn:
+        rows = conn.execute(text(
+            "SELECT product, string_agg(CAST(CAST((EXTRACT(EPOCH FROM ts) - :b) / 300 AS integer) AS text) || ' ' || "
+            "CAST(close AS text), ' ') FROM crypto_5m" + cond + (" AND" if where else " WHERE") + " close IS NOT NULL GROUP BY product"),
+            args).fetchall()
+        whole = since is None and coins is not None and conn.execute(text("SELECT MIN(ts), MAX(ts) FROM crypto_5m")).fetchone()
+    if not rows:
+        return pd.DataFrame()
+    packed = {r[0]: np.array(r[1].split(" "), dtype=float).reshape(-1, 2) for r in rows}
+    lo, hi = int(min(v[:, 0].min() for v in packed.values())), int(max(v[:, 0].max() for v in packed.values()))
+    if whole:                                    # a selection of coins still covers the whole stored period
+        lo, hi = (int((_utc(t) - base) / pd.Timedelta("5min")) for t in whole)
+    names = sorted(packed)
+    grid = np.full((hi - lo + 1, len(names)), np.nan)
+    for k, c in enumerate(names):
+        grid[packed[c][:, 0].astype(int) - lo, k] = packed[c][:, 1]
+    index = pd.date_range(base + lo * pd.Timedelta("5min"), periods=hi - lo + 1, freq="5min")
+    return pd.DataFrame(grid, index=index, columns=pd.Index(names, name="product"))
+
+
 def sql_loaders(engine):
     """(load_close, load_spreads) reading the raw 48-hour tables and the permanent summaries."""
     from sqlalchemy import text
@@ -353,42 +410,26 @@ def sql_loaders(engine):
     def load_close(days=None, since=None, coins=None, seed=()):
         """coins limits which pairs are read. seed pairs (ones held) start from their last earlier
         price, so a coin with no trades inside the window still has a value."""
-        cutoff = None
-        if since is not None:
-            cutoff = _iso(since)
-        elif days is not None:
-            cutoff = _iso(_utc() - pd.Timedelta(days=days))
-        where, args = [], {}
-        if cutoff:
-            where.append("ts >= :c")
-            args["c"] = cutoff
-        if coins is not None:
-            names = {f"p{i}": c for i, c in enumerate(sorted(coins))}
-            where.append(f"product IN ({', '.join(':' + k for k in names) or 'NULL'})")
-            args.update(names)
-        q = "SELECT product, ts, close FROM crypto_5m" + (" WHERE " + " AND ".join(where) if where else "")
+        cutoff = _utc(since) if since is not None else _utc() - pd.Timedelta(days=days) if days is not None else None
+        wide = read_closes(engine, cutoff, coins)
+        if not len(wide):
+            return wide
         earlier = {}
         with engine.begin() as conn:
-            rows = conn.execute(text(q), args).fetchall()
-            for coin in (seed if cutoff else ()):
+            for coin in (seed if cutoff is not None else ()):
+                if coin in wide.columns and not pd.isna(wide[coin].iloc[0]):
+                    continue
                 row = conn.execute(text("SELECT close FROM crypto_5m WHERE product = :p AND ts < :c "
-                                        "ORDER BY ts DESC LIMIT 1"), {"p": coin, "c": cutoff}).fetchone()
+                                        "ORDER BY ts DESC LIMIT 1"), {"p": coin, "c": _iso(cutoff)}).fetchone()
                 if row:
                     earlier[coin] = row[0]
-        if not rows:
-            return pd.DataFrame()
-        df = pd.DataFrame([tuple(r) for r in rows], columns=["product", "ts", "close"])
-        df["ts"] = pd.to_datetime(df["ts"], utc=True)
-        wide = df.pivot_table(index="ts", columns="product", values="close", aggfunc="last")
-        wide = wide.reindex(pd.date_range(wide.index.min(), wide.index.max(), freq="5min"))
         for coin, price in earlier.items():
-            if coin not in wide.columns or pd.isna(wide[coin].iloc[0]):
-                wide.loc[wide.index[0], coin] = price
+            wide.loc[wide.index[0], coin] = price
         wide = wide.ffill()
         return _wait_for_kraken(engine, wide)
 
-    def load_spreads(days=None):
-        return sql_spread_average(engine)
+    def load_spreads(coins=None):
+        return sql_spread_average(engine, coins)
 
     return load_close, load_spreads
 
@@ -396,27 +437,28 @@ def sql_loaders(engine):
 class SharedCloses:
     """Lets both recommenders use one read of the price table, to stay inside the monthly data allowance.
 
-    The first caller gets exactly what load_close returns. A later call for the same period only
-    reads the coins that are still missing.
+    The first caller gets exactly what load_close returns. A later call only reads the coins that are
+    still missing for its period.
     """
 
     def __init__(self, load_close):
         self.load, self.frame, self.since, self.coins = load_close, None, None, None
 
     def __call__(self, days=None, since=None, coins=None, seed=()):
-        if days is not None or since is None or coins is None:
-            wide = self.load(days=days, since=since, coins=coins, seed=seed)
-            if days is None and since is None and coins is None:
-                self.frame, self.since, self.coins = wide, None, None      # everything stored
-            return wide
-        since, want = _utc(since), set(coins)
-        have = self.frame is not None and len(self.frame) and (self.since is None or self.since <= since)
+        if days is not None:
+            return self.load(days=days, since=since, coins=coins, seed=seed)
+        since = _utc(since) if since is not None else None
+        have = (self.frame is not None and len(self.frame) and (self.coins is None or coins is not None)
+                and (self.since is None or (since is not None and self.since <= since)))
         if not have:
             wide = self.load(since=since, coins=coins, seed=seed)
-            self.frame, self.since, self.coins = wide, since, want
+            self.frame, self.since, self.coins = wide, since, None if coins is None else set(coins)
             return wide
-        part = self.frame[self.frame.index >= since]
-        blank = {c for c in seed if c not in part.columns or not len(part) or pd.isna(part[c].iloc[0])}
+        if coins is None:
+            return self.frame
+        want = set(coins)
+        part = self.frame if since is None else self.frame[self.frame.index >= since]
+        blank = {c for c in seed if c not in part.columns or not len(part) or pd.isna(part[c].iloc[0])} if since is not None else set()
         missing = blank | (want - self.coins if self.coins is not None else set())
         part = part[[c for c in part.columns if c in want and c not in missing]]
         if missing:
@@ -424,7 +466,25 @@ class SharedCloses:
             if extra is not None and len(extra):
                 extra = extra[extra.index <= part.index.max()] if len(part) else extra
                 part = pd.concat([part, extra], axis=1).sort_index().ffill()
+                part = part[sorted(part.columns)]
         return part
+
+
+class SharedSpreads:
+    """One read of the average spreads for both recommenders, and only for the coins they need."""
+
+    def __init__(self, load_spreads):
+        self.load, self.known, self.coins = load_spreads, {}, set()
+
+    def __call__(self, coins=None):
+        if self.coins is not None:
+            if coins is None:
+                self.known, self.coins = self.load(), None
+            elif set(coins) - self.coins:
+                missing = set(coins) - self.coins
+                self.known.update(self.load(missing))
+                self.coins |= missing
+        return self.known
 
 
 def sql_universe(engine):
@@ -433,6 +493,7 @@ def sql_universe(engine):
     Same answer as _universe on the full 48 hours, without reading every price.
     """
     from sqlalchemy import text
+    seen = []                                    # both recommenders use one read
 
     def load_universe(s):
         q = ("WITH x AS (SELECT product, ts, close, LAG(close) OVER (PARTITION BY product ORDER BY ts) AS prev, "
@@ -440,8 +501,10 @@ def sql_universe(engine):
              "ROW_NUMBER() OVER (PARTITION BY product ORDER BY ts DESC) AS z FROM crypto_5m) "
              "SELECT product, MIN(ts), MAX(ts), MAX(CASE WHEN a = 1 THEN close END), MAX(CASE WHEN z = 1 THEN close END), "
              "SUM(CASE WHEN close <> prev THEN 1 ELSE 0 END) FROM x GROUP BY product")
-        with engine.begin() as conn:
-            rows = conn.execute(text(q)).fetchall()
+        if not seen:
+            with engine.begin() as conn:
+                seen.append(conn.execute(text(q)).fetchall())
+        rows = seen[0]
         if not rows:
             return []
         d = pd.DataFrame([tuple(r) for r in rows], columns=["coin", "t0", "t1", "first", "last", "moved"]).set_index("coin")
@@ -499,7 +562,20 @@ def _spread_totals(engine):
     return tot
 
 
-def sql_spread_average(engine):
+def sql_spread_average(engine, coins=None):
+    """{coin: average spread %} over all history, added up in the database. coins limits which are read."""
+    from sqlalchemy import text
+    names = {f"p{i}": c for i, c in enumerate(sorted(coins))} if coins is not None else {}
+    pick = f" AND product IN ({', '.join(':' + k for k in names) or 'NULL'})" if coins is not None else ""
+    q = ("SELECT product, SUM(total) / SUM(n) FROM ("
+         f"SELECT product, SUM(spread_pct) AS total, CAST(COUNT(*) AS DOUBLE PRECISION) AS n FROM crypto_spread WHERE spread_pct IS NOT NULL{pick} GROUP BY product "
+         "UNION ALL SELECT product, SUM(avg_spread_pct * spread_samples), CAST(SUM(spread_samples) AS DOUBLE PRECISION) FROM crypto_hourly "
+         f"WHERE spread_samples > 0{pick} GROUP BY product) q GROUP BY product")
+    try:
+        with engine.begin() as conn:
+            return {p: float(v) for p, v in conn.execute(text(q), names).fetchall() if v is not None}
+    except Exception:                                     # a table is not created yet
+        pass
     return {k: v[0] / v[1] for k, v in _spread_totals(engine).items() if v[1]}
 
 
@@ -673,8 +749,7 @@ def _retune(store, s, close, spreads, now, suggest_only=False):
     rows = res["rows"]
     good = rows[rows["holds_up"]] if len(rows) else rows
     rec = None if good.empty else _py(good.iloc[0].to_dict())
-    events = store.events()
-    sched = build_schedule(events)
+    sched = build_schedule(store.rules_since(now))
     cur = sched[-1][1] if sched else None
     cur_score = None
     if cur is not None:
@@ -752,7 +827,7 @@ def step(store, load_close, load_spreads, now=None, force_retune=False, log=prin
     """One automatic update. Safe to call as often as you like.
 
     load_universe(settings) finds the coins to follow without reading every price. When it is given,
-    locked thresholds also get a fresh list of coins every retune_every_hours.
+    the shorting copy's locked thresholds also get a fresh list of coins every retune_every_hours.
     """
     now, s = _utc(now), store.get_settings()
     if s is None:
@@ -764,8 +839,17 @@ def step(store, load_close, load_spreads, now=None, force_retune=False, log=prin
         return {"state": "aborted"}                                   # nothing left to do
 
     out = {"state": s["status"], "decision": None}
-    spreads = load_spreads()
     close_full = None
+
+    def load_full():
+        """All stored prices, for the coins that could pass the filters."""
+        if load_universe is None:
+            return load_close()
+        # a little wider than the real filters, which are then applied to the prices themselves
+        near = load_universe({**s, "min_price": 0.0, "low": s["low"] / 2, "high": s["high"] * 2,
+                              "max_flat": s["max_flat"] + 3, "follow_mode": "all"})
+        return load_close(coins=set(near) | set(BTC_PAIRS))
+
     running = s["status"] == "running"
     last = s.get("last_retune_at")
     overdue = last is None or (now - pd.Timestamp(last)).total_seconds() / 3600 >= s["retune_every_hours"]
@@ -775,24 +859,21 @@ def step(store, load_close, load_spreads, now=None, force_retune=False, log=prin
     # (start_short already asks for that itself.)
     short = s.get("side") == "short"
     if running and not short and s["lock_params"] and s["manual_params"] and not s["manual_pending"]:
-        this_run = store.events()
-        first = max((i for i, e in enumerate(this_run) if e["kind"] == "start"), default=0)
-        if not any(e["kind"] == "set_params" and e["payload"].get("params") for e in this_run[first:]):
-            s["manual_pending"] = True
+        s["manual_pending"] = not store.run_has_rules()
 
     if s["manual_pending"] and s["manual_params"] and s["status"] != "aborted":
-        if load_universe is not None:
+        if short and load_universe is not None:
             coins = load_universe(s)
             s["universe_at"] = _iso(now)
         else:
-            close_full = load_close()
+            close_full = load_full()
             coins = s["universe"] or _universe(close_full, s)
         _set_params(store, now, manual_params(s), coins, "manual")
         s["manual_pending"], s["universe"] = False, list(coins)
         if not s["slots"] and not s["slots_resolved"]:
             s["slots_resolved"] = max(1, math.ceil(max(4, len(coins) // 4)))
         store.put_settings(s)
-    elif load_universe is not None and running and s["lock_params"] and s["manual_params"]:
+    elif short and load_universe is not None and running and s["lock_params"] and s["manual_params"]:
         at = s.get("universe_at")
         if at is None or (now - pd.Timestamp(at)).total_seconds() / 3600 >= s["retune_every_hours"]:
             coins = load_universe(s)
@@ -801,16 +882,15 @@ def step(store, load_close, load_spreads, now=None, force_retune=False, log=prin
             s.update(universe=list(coins), universe_at=_iso(now))
             store.put_settings(s)
     if due or (running and s["lock_params"] and force_retune):
-        close_full = close_full if close_full is not None else load_close()
+        close_full = close_full if close_full is not None else load_full()
         if close_full is not None and len(close_full):
-            out["decision"] = _retune(store, s, close_full, spreads, now, suggest_only=bool(s["lock_params"]))
+            out["decision"] = _retune(store, s, close_full, load_spreads(), now, suggest_only=bool(s["lock_params"]))
             s = store.get_settings()
             log(f"re-tune: {out['decision']}")
 
     slots = int(s["slots"] or s["slots_resolved"] or 0)
     acct = store.get_account()
-    events = (store.rules_since(pd.Timestamp((acct and acct["last_ts"]) or s["started_at"])) if short else store.events())
-    sched = build_schedule(events)
+    sched = build_schedule(store.rules_since(pd.Timestamp((acct and acct["last_ts"]) or s["started_at"])))
     if acct is None and slots >= 1 and any(p is not None for _, p, _ in sched):
         acct = new_account(s["reserve"], slots, s["started_at"])
     if acct is None:
@@ -826,17 +906,19 @@ def step(store, load_close, load_spreads, now=None, force_retune=False, log=prin
         for k, (_, p, universe) in enumerate(sched):
             if p is not None and (k + 1 == len(sched) or sched[k + 1][0] > after):
                 buyable.update(universe)
+    need = held | buyable | set(BTC_PAIRS)
     close = close_full
     if close is None:
-        close = load_close(since=after - pd.Timedelta(hours=HISTORY_HOURS),
-                           coins=held | buyable | set(BTC_PAIRS), seed=held)
+        close = load_close(since=after - pd.Timedelta(hours=HISTORY_HOURS), coins=need, seed=held)
+    elif load_universe is not None and need - set(close.columns):
+        close = load_close(coins=need)
     if close is None or not len(close):
         return out
     if acct["last_ts"] and pd.Timestamp(acct["last_ts"]) < close.index[0] - pd.Timedelta(minutes=5):
         store.add_event("data_gap", {"from": acct["last_ts"], "to": close.index[0].isoformat()}, now)
     stop_pct, stop_basis, sell_pct, sell_basis = abort_rules(s)
     acct2, trades, points = advance_account(
-        acct, close, spreads, sched, sell_pct, sell_basis, "close_all",
+        acct, close, load_spreads(held | buyable), sched, sell_pct, sell_basis, "close_all",
         forced_abort_ts=s["abort_ts"], stop_buy_pct=stop_pct, stop_buy_basis=stop_basis,
     )
     run = int(s["run_id"])

@@ -43,18 +43,10 @@ def load_closes(days):
     Missing candles (no trades in that 5 minutes) are filled forward, so they
     count as 'no change', never as a rise.
     """
-    q = text(
-        "SELECT product, ts, close FROM crypto_5m "
-        "WHERE ts >= now() - make_interval(days => :d)"
-    )
-    with get_engine().connect() as conn:
-        df = pd.read_sql(q, conn, params={"d": days})
-    if df.empty:
+    close = auto.read_closes(get_engine(), since=pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=days))
+    if close.empty:
         return None
-    df["ts"] = pd.to_datetime(df["ts"], utc=True)
-    wide = df.pivot_table(index="ts", columns="product", values="close", aggfunc="last")
-    grid = pd.date_range(wide.index.min(), wide.index.max(), freq="5min")
-    close = wide.reindex(grid).ffill()
+    close = close.ffill()
     # show foreign-currency pairs in pounds; one rate for the whole window, so percentage moves are unchanged
     close = close * gbp_rates(close)
     close.index = close.index.tz_convert("Europe/London")
