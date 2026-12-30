@@ -27,6 +27,11 @@ button{font:inherit;font-weight:600;width:100%;padding:12px;border-radius:10px;b
 .tabs button{padding:9px;background:none;color:var(--mute)}.tabs button[aria-selected=true]{background:var(--accent);color:var(--bg)}
 button.quiet{background:none;color:var(--mute);font-weight:400}
 svg{width:100%;height:64px;display:block}svg[hidden]{display:none}
+button.row{background:none;color:inherit;font-weight:400;text-align:left;border-radius:0;padding:6px 0;border-top:1px solid var(--line);cursor:pointer}
+button.row:first-of-type{border-top:0}button.row>span:first-child{flex:1;min-width:0}
+button.row::after{content:"";flex:none;width:7px;height:7px;margin:7px 4px 0 0;border:solid var(--mute);border-width:0 2px 2px 0;transform:rotate(45deg)}
+button.row[aria-expanded=true]::after{margin-top:11px;transform:rotate(225deg)}
+.path{padding:2px 0 12px}.path svg{height:auto;touch-action:pan-y}.path text{fill:var(--mute);font-size:12px}.row .mute{white-space:pre-line}
 </style>
 </head>
 <body>
@@ -59,14 +64,75 @@ const rpc = (n, b) => api("/rest/v1/rpc/" + n, b);
 const money = n => "£" + Number(n).toFixed(2);
 const signed = n => (n < 0 ? "-" : "+") + money(Math.abs(n));
 const when = t => new Date(t).toLocaleString("en-GB", {timeZone:"Europe/London", day:"numeric", month:"short", hour:"2-digit", minute:"2-digit"});
+const shown = new Set(), paths = {};            // trades tapped open, and the prices already fetched for them
+const change = n => (n < 0 ? "-" : "+") + Math.abs(n).toFixed(2) + "%";
+function priceText(coin, n) {
+  const unit = coin.split("-").pop(), t = Number(n).toLocaleString("en-GB", {maximumSignificantDigits:6});
+  return unit === "USD" ? "$" + t : unit === "GBP" ? "£" + t : `${t} ${unit}`;
+}
+function svgEl(parent, name, attrs, text) {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", name);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text != null) e.textContent = text;
+  parent.append(e); return e;
+}
+function drawPath(box, trade, path) {
+  const line = (cls, text) => { const d = document.createElement("div"); d.className = cls; d.textContent = text; box.append(d); return d; };
+  box.replaceChildren();
+  const p = path && path.points || [];
+  if (!p.length) { line("mute", "No prices are stored for this trade."); return; }
+  const a = p[0], z = p[p.length - 1], pct = v => (v / a[1] - 1) * 100, say = n => priceText(trade.coin, n), move = pct(z[1]);
+  if (p.length < 2) { line("mute", `Opened at ${say(a[1])}. No newer price yet.`); return; }
+  line("", `Opened at ${say(a[1])}, ${path.closed ? "closed" : "now"} ${path.closed ? "at " : ""}${say(z[1])}`);
+  const rest = `Price ${move === 0 ? "unchanged" : (move < 0 ? "down " : "up ") + Math.abs(move).toFixed(2) + "%"}, before costs`
+    + (trade.short && move ? `. A ${move < 0 ? "fall is a gain" : "rise is a loss"} for a short.` : "");
+  const at = line("mute at", rest);
+  const W = Math.max(box.clientWidth, 240), H = 150, top = 18, bottom = 110;
+  const v = p.map(q => q[1]), lo = Math.min(...v), hi = Math.max(...v), span = hi - lo || 1;
+  const X = t => 6 + (t - a[0]) / (z[0] - a[0] || 1) * (W - 12), Y = n => hi === lo ? (top + bottom) / 2 : bottom - (n - lo) / span * (bottom - top);
+  const g = svgEl(box, "svg", {viewBox:`0 0 ${W} ${H}`, role:"img", "aria-label":`${trade.coin} price from ${when(a[0] * 1000)} to ${when(z[0] * 1000)}. ${rest}`});
+  svgEl(g, "line", {x1:0, x2:W, y1:Y(a[1]), y2:Y(a[1]), stroke:"var(--mute)", "stroke-width":1, "stroke-dasharray":"3 4"});
+  svgEl(g, "polyline", {points:p.map(q => `${X(q[0]).toFixed(1)},${Y(q[1]).toFixed(1)}`).join(" "), fill:"none", stroke:"var(--accent)", "stroke-width":2, "stroke-linejoin":"round", "stroke-linecap":"round"});
+  svgEl(g, "text", {x:0, y:11}, `High ${say(hi)}`); svgEl(g, "text", {x:0, y:128}, `Low ${say(lo)}`);
+  svgEl(g, "text", {x:0, y:146}, when(a[0] * 1000)); svgEl(g, "text", {x:W, y:146, "text-anchor":"end"}, when(z[0] * 1000));
+  const guide = svgEl(g, "line", {y1:top - 4, y2:bottom + 4, stroke:"var(--mute)", "stroke-width":1, visibility:"hidden"});
+  const dot = svgEl(g, "circle", {r:4.5, cx:X(z[0]), cy:Y(z[1]), fill:"var(--accent)", stroke:"var(--card)", "stroke-width":2});
+  at.style.minHeight = at.offsetHeight + "px";      // so the chart stays put while the text changes
+  const point = e => {                            // slide a finger along the line to read any price
+    const b = g.getBoundingClientRect(), x = (e.clientX - b.left) / b.width * W;
+    const q = p.reduce((m, c) => Math.abs(X(c[0]) - x) < Math.abs(X(m[0]) - x) ? c : m);
+    dot.setAttribute("cx", X(q[0])); dot.setAttribute("cy", Y(q[1]));
+    guide.setAttribute("x1", X(q[0])); guide.setAttribute("x2", X(q[0])); guide.setAttribute("visibility", "visible");
+    at.textContent = `${when(q[0] * 1000)}: ${say(q[1])} (${change(pct(q[1]))})`;
+  };
+  const leave = () => { guide.setAttribute("visibility", "hidden"); dot.setAttribute("cx", X(z[0])); dot.setAttribute("cy", Y(z[1])); at.textContent = rest; };
+  g.onpointerdown = g.onpointermove = point; g.onpointerleave = g.onpointercancel = leave;
+}
+function tappable(row, trade) {                   // a tap opens or closes the price chart under the row
+  const key = [trade.short, trade.coin, trade.at].join("|"), box = document.createElement("div");
+  box.className = "path";
+  const open = async () => {
+    row.setAttribute("aria-expanded", "true"); row.after(box);
+    if (paths[key]) drawPath(box, trade, paths[key]); else box.textContent = "Loading prices…";
+    if (paths[key] && paths[key].closed) return;   // a closed trade's prices don't change
+    try {
+      paths[key] = await rpc("app_price_path", {p_short:trade.short, p_coin:trade.coin, p_at:trade.at}) || {points:[]};
+      if (box.isConnected) drawPath(box, trade, paths[key]);
+    } catch (e) { if (box.isConnected && !paths[key]) box.textContent = "Couldn't load the prices. Tap to close, then try again."; }
+  };
+  row.type = "button"; row.setAttribute("aria-expanded", "false");
+  row.onclick = () => { if (shown.delete(key)) { row.setAttribute("aria-expanded", "false"); box.remove(); } else { shown.add(key); open(); } };
+  if (shown.has(key)) open();
+}
 function rows(el, items, empty) {
   el.replaceChildren(); el.className = items.length ? "" : "mute";
   if (!items.length) { el.textContent = empty; return; }
-  for (const [a, b, cls, sub] of items) {
-    const d = document.createElement("div"); d.className = "row";
+  for (const [a, b, cls, sub, trade] of items) {
+    const d = document.createElement(trade ? "button" : "div"); d.className = "row";
     const x = document.createElement("span"), y = document.createElement("span");
     x.textContent = a; if (sub) { const z = document.createElement("div"); z.className = "mute"; z.textContent = sub; x.append(z); }
     y.textContent = b; y.className = cls || "mute"; d.append(x, y); el.append(d);
+    if (trade) tappable(d, trade);
   }
 }
 let short = location.hash === "#shorting";      // which recommender the page is showing
@@ -170,12 +236,13 @@ async function load() {
     rows($("open"), s.open.map(p => {
       const live = p.stake && p.value != null;                               // at the coin's latest price
       const mark = live ? p.value / p.stake : p.last_mark, net = mark == null ? null : (mark - 1) * 100;   // after costs if closed now
-      return [`${p.coin} · since ${when(p.entry_ts)}`, net === null ? "–" : `${net.toFixed(2)}%`, net === null ? "mute" : net < 0 ? "down" : "up",
-        live ? `Started at ${money(p.stake)} · now ${money(p.value)}` : ""];
+      return [p.coin, net === null ? "–" : `${net.toFixed(2)}%`, net === null ? "mute" : net < 0 ? "down" : "up",
+        `Since ${when(p.entry_ts)}` + (live ? `\nStarted at ${money(p.stake)} · now ${money(p.value)}` : ""),
+        {short:wanted, coin:p.coin, at:p.entry_ts}];
     }), "None");
     const n = s.totals ? s.totals.trades : s.trades.length;
     $("totals").textContent = n ? `${n} trade${n === 1 ? "" : "s"} · net ${signed(s.totals.pnl)}` + (n > s.trades.length ? ` · showing the latest ${s.trades.length}` : "") : "";
-    rows($("trades"), s.trades.map(t => [`${t.coin} · ${when(t.exit_ts)}`, `${Number(t.net_pct).toFixed(2)}% · ${signed(t.pnl_gbp)}`, t.pnl_gbp < 0 ? "down" : "up"]), "None yet");
+    rows($("trades"), s.trades.map(t => [`${t.coin} · ${when(t.exit_ts)}`, `${Number(t.net_pct).toFixed(2)}% · ${signed(t.pnl_gbp)}`, t.pnl_gbp < 0 ? "down" : "up", "", {short:wanted, coin:t.coin, at:t.exit_ts}]), "None yet");
     rows($("events"), s.events.map(e => [NAMES[e.kind] || e.kind, when(e.ts)]), "None yet");
     document.querySelectorAll("section").forEach(x => x.hidden = false);
     $("ask").hidden = !showAsk(s);
