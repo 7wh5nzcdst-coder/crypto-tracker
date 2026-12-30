@@ -629,6 +629,13 @@ def step(store, load_close, load_spreads, now=None, force_retune=False, log=prin
     overdue = last is None or (now - pd.Timestamp(last)).total_seconds() / 3600 >= s["retune_every_hours"]
     due = running and not s["lock_params"] and (force_retune or s["force_retune"] or overdue)
 
+    # Locked thresholds carry over a restart: apply them if this run has had no rules yet.
+    if running and s["lock_params"] and s["manual_params"] and not s["manual_pending"]:
+        this_run = store.events()
+        first = max((i for i, e in enumerate(this_run) if e["kind"] == "start"), default=0)
+        if not any(e["kind"] == "set_params" and e["payload"].get("params") for e in this_run[first:]):
+            s["manual_pending"] = True
+
     if s["manual_pending"] and s["manual_params"] and s["status"] != "aborted":
         close_full = load_close()
         coins = s["universe"] or _universe(close_full, s)
