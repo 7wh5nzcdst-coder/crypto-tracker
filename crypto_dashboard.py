@@ -17,7 +17,10 @@ from sqlalchemy import create_engine, text
 
 import auto_recommender as auto
 import retention
-from paper_trading import FOLLOW_MODES, STAKE, Params, apply_follow, by_coin, evaluate, gbp_rates, optimise, pick_universe, plan_reserve
+from paper_trading import (
+    FOLLOW_MODES, STAKE, Params, apply_follow, by_coin, evaluate, fast_trades, gbp_rates, optimise, pick_universe, plan_reserve,
+    prepare,
+)
 
 st.set_page_config(page_title="Crypto 5-minute tracker", layout="wide")
 BAR_MIN = 5
@@ -623,8 +626,8 @@ if rel is None:
 elif corr_n_ret < 20:
     st.sidebar.warning("Few observations in this window; correlations are unreliable.")
 
-tab1, tab2, tab3, tab4, tab5 = st.tabs(
-    ["Consistency ranking", "Single coin", "Continuation odds", "Paper trading", "History archive"]
+tab1, tab2, tab3, tab4, short_main, tab5 = st.tabs(
+    ["Consistency ranking", "Single coin", "Continuation odds", "Paper trading", "Shorting", "History archive"]
 )
 
 # --------------------------------------------------------------------- tab 1
@@ -709,11 +712,10 @@ with tab4:
         f"Virtual trading only: no real orders are placed. £{STAKE:.0f} is invested in every coin "
         "that meets your entry criteria and held until your first exit threshold is hit. "
         "Costs: you buy at the ask and sell at the bid, so each round trip loses roughly "
-        "one average spread for that coin. View 3 finds and re-tunes the thresholds by itself on a virtual reserve as new data arrives. View 1 shows the thresholds it is using now, exactly as it holds them, and predicts how they would perform. View 2 follows a recommendation live. View 4 is a separate copy of view 3 that shorts coins after a big rise."
+        "one average spread for that coin. View 3 finds and re-tunes the thresholds by itself on a virtual reserve as new data arrives. View 1 shows the thresholds it is using now, exactly as it holds them, and predicts how they would perform. View 2 follows a recommendation live. The Shorting tab is a separate copy that bets on falls."
     )
     cand_all = sorted(pick_universe(close, low, high, max_flat, MIN_PRICE))     # coins that can be followed right now
-    bt_tab, live_tab, auto_tab, short_tab = st.tabs(
-        ["1. Recommender", "2. Live paper tracker", "3. Automatic recommender", "4. Shorting recommender"])
+    bt_tab, live_tab, auto_tab = st.tabs(["1. Recommender", "2. Live paper tracker", "3. Automatic recommender"])
 
     # ------------------------------------------------------- recommender
     with bt_tab:
@@ -959,6 +961,30 @@ def _auto_form(prefix, d, fresh, short=False):
     return out
 
 
+def _short_replay(s):
+    """What the shorting rules in use would have done on the loaded prices."""
+    cfg = {**auto.SHORT_DEFAULTS, **(s or {})}
+    used = None
+    if s and s["status"] != "stopped":
+        used = next((e["payload"] for e in reversed(get_auto_store("short").events())
+                     if e["kind"] == "set_params" and e["payload"].get("params")), None)
+    if used:
+        p, coins = Params.from_dict(used["params"]), [c for c in used["universe"] if c in close.columns]
+    else:
+        p = auto.manual_params({**cfg, "manual_params": cfg["manual_params"] or auto.SHORT_PARAMS})
+        coins = apply_follow(pick_universe(close, low, high, max_flat, MIN_PRICE), cfg["follow_mode"], cfg["follow_coins"])
+    t = fast_trades(prepare(close, coins), spreads, p)
+    done = t["net"][~t["open"]]
+    st.markdown(f"**{'The rules in use' if used else 'The starting rules'}, replayed on the prices loaded now**")
+    c = st.columns(4)
+    c[0].metric("Coins watched", len(coins))
+    c[1].metric("Shorts closed", len(done), help=f"{int(t['open'].sum())} more would still be open")
+    c[2].metric("Win rate", f"{100 * (done > 0).mean():.0f}%" if len(done) else "–")
+    c[3].metric("Average net return per short", f"{done.mean():+.2f}%" if len(done) else "–")
+    st.caption(f"{(close.index[-1] - close.index[0]).total_seconds() / 3600:.0f} hours of prices, after spread, fees and borrowing, "
+               "with no limit on how many coins are held at once. That is a short test, so expect it to swing a lot from day to day.")
+
+
 def _recommender_view(prefix, short=False):
     """One automatic recommender: the original (buys rising coins) or the shorting copy."""
     store = get_auto_store("short" if short else "auto")
@@ -966,9 +992,9 @@ def _recommender_view(prefix, short=False):
     begin = auto.start_short if short else auto.start
     sell_all = "Buy everything back" if short else "Sell everything"
     st.caption(
-        "A separate copy of view 3 that bets on falls. After a big rise it sells coins it has borrowed, then buys them back "
+        "A separate recommender that bets on falls. After a big rise it sells coins it has borrowed, then buys them back "
         "later, so it gains if the price drops. It has its own virtual reserve, trades and rules, and runs after every data "
-        "collection (about every 5 minutes). View 3 is not affected. Virtual money only; no real orders are placed."
+        "collection (about every 5 minutes). The Paper trading tab is not affected. Virtual money only; no real orders are placed."
         if short else
         "The recommender runs by itself after every data collection (about every 5 minutes): it re-tunes the "
         "thresholds when due, trades a virtual reserve with whichever thresholds currently hold up, and has two "
@@ -980,28 +1006,36 @@ def _recommender_view(prefix, short=False):
             "A short can lose more than its stake, because a price can rise without limit. Prices are checked every 5 minutes, "
             "so a sudden jump can go well past the stop loss. It assumes every coin can be borrowed; many of the smaller ones can't be in real life."
         )
+    if short:
+        results, rules_box = st.tabs(["1. Shorting dashboard", "2. Shorting recommender"])
+        history = results
+    else:
+        results, rules_box, history = st.container(), st.container(), st.container()
     fresh_defaults = {**(auto.SHORT_DEFAULTS if short else auto.DEFAULTS), **(s or {})}
     if s:
         (fresh_defaults["stop_buy_pct"], fresh_defaults["stop_buy_basis"],
          fresh_defaults["sell_all_pct"], fresh_defaults["sell_all_basis"]) = auto.abort_rules(s)
 
     if s is None or s["status"] == "stopped":
-        name = "shorting recommender" if short else "automatic recommender"
-        st.info(f"The {name} is not running." if s is None else f"The {name} is stopped.")
-        if short and s is None:
-            p0 = auto.SHORT_PARAMS
-            st.write(
-                f"It starts with fixed thresholds, which did well on a year of Binance prices: short a coin that has risen "
-                f"{p0['min_gain']:g}% or more without a pause, and buy it back after {p0['max_hold'] * BAR_MIN / 60:g} hours, "
-                f"or sooner if it rises another {p0['stop_loss']:g}%. You can change them once it is running.")
-        form = _auto_form(f"{prefix}_new", fresh_defaults, fresh=True, short=short)
-        st.caption(
-            f"It will use the sidebar's price filters at the moment you start: £{low:g} to £{high:g}, at most "
-            f"{max_flat}% unchanged bars. The minimum coin price is the one chosen above."
-        )
-        if st.button(f"Start {name}", type="primary", key=f"{prefix}_start"):
-            begin(store, {**form, "low": low, "high": high, "max_flat": max_flat})
-            st.rerun()
+        with rules_box:
+            name = "shorting recommender" if short else "automatic recommender"
+            st.info(f"The {name} is not running." if s is None else f"The {name} is stopped.")
+            if short:
+                results.info("Nothing to show yet. Start it in the Shorting recommender view.")
+            if short and s is None:
+                p0 = auto.SHORT_PARAMS
+                st.write(
+                    f"It starts with fixed thresholds, which did well on a year of Binance prices: short a coin that has risen "
+                    f"{p0['min_gain']:g}% or more without a pause, and buy it back after {p0['max_hold'] * BAR_MIN / 60:g} hours, "
+                    f"or sooner if it rises another {p0['stop_loss']:g}%. You can change them once it is running.")
+            form = _auto_form(f"{prefix}_new", fresh_defaults, fresh=True, short=short)
+            st.caption(
+                f"It will use the sidebar's price filters at the moment you start: £{low:g} to £{high:g}, at most "
+                f"{max_flat}% unchanged bars. The minimum coin price is the one chosen above."
+            )
+            if st.button(f"Start {name}", type="primary", key=f"{prefix}_start"):
+                begin(store, {**form, "low": low, "high": high, "max_flat": max_flat})
+                st.rerun()
     else:
         run_id = int(s["run_id"])
         acct = store.get_account()
@@ -1015,178 +1049,185 @@ def _recommender_view(prefix, short=False):
         stop_level = stop_pct / 100 * (reserve if stop_basis == "start" else peak_eq)
         sell_level = sell_pct / 100 * (reserve if sell_basis == "start" else peak_eq)
 
-        if s["status"] == "running":
-            st.success(f"Running since {_uk(s['started_at']):%d %b %H:%M} (run {run_id}).")
-        elif s["status"] == "paused":
-            st.warning(f"Paused: no new coins are {'shorted' if short else 'bought'}; open positions still run to their own exits.")
-        elif s["status"] == "buying_stopped":
-            st.warning(
-                f"Buying stopped at {_uk(s['buy_stop_ts']):%d %b %H:%M}: {s['buy_stop_reason']}. Open positions still run "
-                "to their own exits, and the sell-everything rule is still watching. Press Resume buying to carry on.")
-        elif s["status"] == "aborted":
-            st.error(f"Aborted at {_uk(s['abort_ts']):%d %b %H:%M}: {s['abort_reason']}")
-        m = st.columns(8)
-        m[0].metric("Reserve now (equity)", money(equity_now), delta=f"{100 * (equity_now / reserve - 1):+.2f}%")
-        m[1].metric("Starting reserve", money(reserve))
-        m[2].metric("Highest reserve", money(peak_eq))
-        m[3].metric(
-            "Stop-buying level", money(stop_level) if stop_pct > 0 else "off",
-            help=f"{stop_pct:g}% of {ABORT_BASIS[stop_basis]}")
-        m[4].metric(
-            "Buy-back level" if short else "Sell-everything level", money(sell_level) if sell_pct > 0 else "off",
-            help=f"{sell_pct:g}% of {ABORT_BASIS[sell_basis]}")
-        m[5].metric("Coins held / slots", f"{len(acct['open']) if acct else 0} / {slots or '–'}")
-        m[6].metric("Stake per coin", money(reserve / slots) if slots else "–")
-        m[7].metric("Number of trades", len(trades_a) + (len(acct["open"]) if acct else 0),
-                    help=f"{'Shorts opened' if short else 'Buys made'} in this run: {len(trades_a)} closed and {len(acct['open']) if acct else 0} still open")
-        if not slots:
-            st.info("Waiting for the first recommendation that holds up; the number of coins to hold is worked out from it.")
+        with results:
+            if s["status"] == "running":
+                st.success(f"Running since {_uk(s['started_at']):%d %b %H:%M} (run {run_id}).")
+            elif s["status"] == "paused":
+                st.warning(f"Paused: no new coins are {'shorted' if short else 'bought'}; open positions still run to their own exits.")
+            elif s["status"] == "buying_stopped":
+                st.warning(
+                    f"{'Shorting' if short else 'Buying'} stopped at {_uk(s['buy_stop_ts']):%d %b %H:%M}: {s['buy_stop_reason']}. Open positions still run "
+                    "to their own exits, and the sell-everything rule is still watching. Press Resume to carry on.")
+            elif s["status"] == "aborted":
+                st.error(f"Aborted at {_uk(s['abort_ts']):%d %b %H:%M}: {s['abort_reason']}")
+            m = st.columns(4) + st.columns(4) if short else st.columns(8)
+            m[0].metric("Reserve now (equity)", money(equity_now), delta=f"{100 * (equity_now / reserve - 1):+.2f}%")
+            m[1].metric("Starting reserve", money(reserve))
+            m[2].metric("Highest reserve", money(peak_eq))
+            m[3].metric(
+                "Stop-shorting level" if short else "Stop-buying level", money(stop_level) if stop_pct > 0 else "off",
+                help=f"{stop_pct:g}% of {ABORT_BASIS[stop_basis]}")
+            m[4].metric(
+                "Buy-back level" if short else "Sell-everything level", money(sell_level) if sell_pct > 0 else "off",
+                help=f"{sell_pct:g}% of {ABORT_BASIS[sell_basis]}")
+            m[5].metric("Coins held / slots", f"{len(acct['open']) if acct else 0} / {slots or '–'}")
+            m[6].metric("Stake per coin", money(reserve / slots) if slots else "–")
+            m[7].metric("Number of trades", len(trades_a) + (len(acct["open"]) if acct else 0),
+                        help=f"{'Shorts opened' if short else 'Buys made'} in this run: {len(trades_a)} closed and {len(acct['open']) if acct else 0} still open")
+            if not slots:
+                st.info("Waiting for the first recommendation that holds up; the number of coins to hold is worked out from it.")
 
-        if len(eq):
-            ch = eq.assign(ts=eq["ts"].dt.tz_convert("Europe/London")).set_index("ts")[["equity"]].rename(columns={"equity": "Reserve (equity)"})
-            for _lab, _pct, _basis in (("Stop-buying level", stop_pct, stop_basis), ("Sell-everything level", sell_pct, sell_basis)):
-                if _pct > 0:
-                    ch[_lab] = (
-                        reserve * _pct / 100 if _basis == "start"
-                        else np.maximum(ch["Reserve (equity)"].cummax(), reserve) * _pct / 100
-                    )
-            st.line_chart(ch)
+            if len(eq):
+                ch = eq.assign(ts=eq["ts"].dt.tz_convert("Europe/London")).set_index("ts")[["equity"]].rename(columns={"equity": "Reserve (equity)"})
+                for _lab, _pct, _basis in (("Stop-shorting level" if short else "Stop-buying level", stop_pct, stop_basis),
+                                           ("Buy-back level" if short else "Sell-everything level", sell_pct, sell_basis)):
+                    if _pct > 0:
+                        ch[_lab] = (
+                            reserve * _pct / 100 if _basis == "start"
+                            else np.maximum(ch["Reserve (equity)"].cummax(), reserve) * _pct / 100
+                        )
+                st.line_chart(ch)
 
-        st.markdown("**Controls**")
-        b1, b2, b3, b4 = st.columns(4)
-        if s["status"] == "running" and b1.button("Pause (stop new shorts)" if short else "Pause (stop new buys)", key=f"{prefix}_pause"):
-            auto.pause(store)
-            st.rerun()
-        if s["status"] == "paused" and b1.button("Resume", key=f"{prefix}_resume"):
-            auto.resume(store)
-            st.rerun()
-        if s["status"] == "buying_stopped" and b1.button("Resume buying", key=f"{prefix}_resume_buy"):
-            auto.resume_buying(store)
-            st.rerun()
-        if s["status"] in ("running", "paused", "buying_stopped"):
-            sure = b2.checkbox("Confirm abort", key=f"{prefix}_abort_sure")
-            if b2.button(f"Abort now ({sell_all.lower()})", disabled=not sure, key=f"{prefix}_abort"):
-                auto.abort_now(store)
+        with rules_box:
+            st.markdown("**Controls**")
+            b1, b2, b3, b4 = st.columns(4)
+            if s["status"] == "running" and b1.button("Pause (stop new shorts)" if short else "Pause (stop new buys)", key=f"{prefix}_pause"):
+                auto.pause(store)
                 st.rerun()
-        if s["status"] in ("running", "paused", "buying_stopped") and b3.button("Re-tune on next run", key=f"{prefix}_retune"):
-            auto.update_settings(store, force_retune=True)
-            st.rerun()
-        if b4.button("Stop completely", key=f"{prefix}_stop"):
-            auto.stop(store)
-            st.rerun()
-        if s["status"] == "aborted":
-            st.caption(f"An abort {'buys everything back' if short else 'sells everything'} at the next bar and nothing more is {'shorted' if short else 'bought'}. Restart below for a fresh reserve.")
-        elif s["status"] in ("running", "paused", "buying_stopped"):
-            st.caption("Abort, pause and resume are applied by the job on its next run, within about 5 minutes. "
-                       "After Resume buying, the stop-buying rule stays off until the reserve is back above its level.")
-
-        with st.expander("Thresholds in force and the last re-tune", expanded=True):
-            st.caption(f"Minimum coin price: £{float(s['min_price']):.5f}. It was fixed when this run started; use Restart to change it.")
-            events = store.events()
-            pay = auto.active_payload(events)
-            set_at = next((e["ts"] for e in reversed(events) if e["kind"] == "set_params"), None)
-            if not pay or not pay.get("params"):
-                src = (pay or {}).get("source", "start")
-                st.write({"start": "Not yet: waiting for the first recommendation.", "aside": "Standing aside: no recommendation held up on the unseen test period.",
-                          "pause": "Paused."}.get(src, "No thresholds in force."))
-            else:
-                p_ = pay["params"]
-                st.write(
-                    f"Source: **{pay.get('source')}** (set {_uk(set_at):%d %b %H:%M}). {'Short' if short else 'Buy'} when a coin has risen at least "
-                    f"{p_['min_streak']} bars in a row, gaining {p_['min_gain']:g}% to {p_['max_gain']:g}%, Bitcoin: {p_['btc_filter']}. "
-                    f"{'Buy back' if short else 'Sell'} at the first of: take profit {p_['take_profit']:g}% net of costs, stop loss {p_['stop_loss']:g}%, "
-                    f"{p_['exit_after_non_rises']} non-{'falling' if short else 'rising'} bar(s), or {p_['max_hold']} bars (0 = off)."
-                )
-            _fm = s.get("follow_mode", "all"); _fc = s.get("follow_coins", [])
-            st.caption("Following: " + ("all coins that pass the filters" if _fm == "all" else
-                       (f"only {', '.join(_fc) or 'no coins'}" if _fm == "only" else f"all coins except {', '.join(_fc) or 'none'}"))
-                       + f". {len(s.get('universe') or [])} coins in the current universe.")
-            bl = s.get("blend")
-            if s.get("blend_on", True) and bl and bl.get("n"):
-                n_ = int(bl["n"])
-                cap_ = int(s.get("blend_max_n", 30) or 0)
-                n_use = min(n_, cap_) if cap_ else n_
-                st.caption(f"Weighting: {int(bl.get('count', n_))} recommendation{'s' if int(bl.get('count', n_)) != 1 else ''} counted, n = {n_use}"
-                           f"{' (at the limit)' if cap_ and n_use >= cap_ else ''}. The next one will count 1/{n_use + 1} and "
-                           f"the blend so far {n_use}/{n_use + 1}. Limit: {auto.blend_span_text(cap_, s['retune_every_hours'])}.")
-                _raw = ((s.get("last_suggestion") or {}).get("vals") or {})
-                _bl = auto.blend_params(bl)
-                st.dataframe(pd.DataFrame({"setting": list(_bl), "blend now": list(_bl.values()),
-                                           "latest recommendation": [_raw.get(k) for k in _bl]}),
-                             use_container_width=True, hide_index=True)
-            ls = s.get("last_suggestion")
-            if ls:
-                st.caption(f"Last re-tune {_uk(ls['at']):%d %b %H:%M}: {ls['decision'].replace('_', ' ')}.")
-                if ls.get("row"):
-                    st.dataframe(pd.DataFrame([ls["row"]]), use_container_width=True, hide_index=True)
-
-        with st.expander("Use my own thresholds (stops automatic re-tuning)"):
-            if s["lock_params"]:
-                st.warning("Your own thresholds are locked in; automatic re-tuning only makes suggestions.")
-                if st.button("Unlock and re-tune on next run", key=f"{prefix}_unlock"):
-                    auto.unlock(store)
+            if s["status"] == "paused" and b1.button("Resume", key=f"{prefix}_resume"):
+                auto.resume(store)
+                st.rerun()
+            if s["status"] == "buying_stopped" and b1.button("Resume shorting" if short else "Resume buying", key=f"{prefix}_resume_buy"):
+                auto.resume_buying(store)
+                st.rerun()
+            if s["status"] in ("running", "paused", "buying_stopped"):
+                sure = b2.checkbox("Confirm abort", key=f"{prefix}_abort_sure")
+                if b2.button(f"Abort now ({sell_all.lower()})", disabled=not sure, key=f"{prefix}_abort"):
+                    auto.abort_now(store)
                     st.rerun()
-            mp = s["manual_params"] or (auto.SHORT_PARAMS if short else {})
-            q1, q2, q3 = st.columns(3)
-            m_streak = q1.number_input("Rising streak of at least (bars)", 1, 30, int(mp.get("min_streak", 4)), key=f"{prefix}_m_streak")
-            m_min = q1.number_input("Streak gain so far at least (%)", 0.0, 100.0, float(mp.get("min_gain", 0.5)), 0.1, key=f"{prefix}_m_min")
-            m_max = q1.number_input("...and no more than (%)", 0.0, 1000.0, float(mp.get("max_gain", 5.0)), 0.5, key=f"{prefix}_m_max")
-            m_btc = q2.selectbox("Bitcoin over the same period", ["any", "rising", "not_rising"],
-                                 index=["any", "rising", "not_rising"].index(mp.get("btc_filter", "any")), key=f"{prefix}_m_btc")
-            m_tp = q2.number_input("Take profit (% net of spread and fees, 0 = off)", 0.0, 100.0, float(mp.get("take_profit", 3.0)), 0.5, key=f"{prefix}_m_tp")
-            m_sl = q2.number_input("Stop loss (% rise since shorting)" if short else "Stop loss (%, 0 = off)", 0.5 if short else 0.0, 100.0, float(mp.get("stop_loss", 2.0)), 0.5, key=f"{prefix}_m_sl")
-            m_nr = q3.number_input("Non-falling bars in a row (0 = off)" if short else "Non-rising bars in a row (0 = off)", 0, 12, int(mp.get("exit_after_non_rises", 1)), key=f"{prefix}_m_nr")
-            m_hold = q3.number_input("Maximum hold (bars, 0 = off)", 0, 600, int(mp.get("max_hold", 36)), key=f"{prefix}_m_hold")
-            if st.button("Lock these thresholds", key=f"{prefix}_lock"):
-                auto.set_manual(store, Params(
-                    min_streak=int(m_streak), min_gain=float(m_min), max_gain=float(m_max), btc_filter=m_btc,
-                    take_profit=float(m_tp), stop_loss=float(m_sl), exit_after_non_rises=int(m_nr), max_hold=int(m_hold),
-                    entry_delay=int(s["entry_delay"]), fee_pct=float(s["fee_pct"]), default_spread_pct=float(s["default_spread_pct"]),
-                ))
+            if s["status"] in ("running", "paused", "buying_stopped") and b3.button("Re-tune on next run", key=f"{prefix}_retune"):
+                auto.update_settings(store, force_retune=True)
                 st.rerun()
-
-        with st.expander("Settings (apply from the next run)"):
-            new = _auto_form(f"{prefix}_set", fresh_defaults, fresh=False, short=short)
-            if st.button("Save settings", key=f"{prefix}_save"):
-                auto.update_settings(store, **new)
-                st.success("Saved. They apply from the next run.")
-        with st.expander("Restart with a fresh reserve"):
-            st.caption("Starts a new run with new money. The old run's trades and equity are kept as a record.")
-            form2 = _auto_form(f"{prefix}_re", fresh_defaults, fresh=True, short=short)
-            if st.button("Restart", key=f"{prefix}_restart"):
-                begin(store, {**form2, "low": low, "high": high, "max_flat": max_flat})
+            if b4.button("Stop completely", key=f"{prefix}_stop"):
+                auto.stop(store)
                 st.rerun()
+            if s["status"] == "aborted":
+                st.caption(f"An abort {'buys everything back' if short else 'sells everything'} at the next bar and nothing more is {'shorted' if short else 'bought'}. Restart below for a fresh reserve.")
+            elif s["status"] in ("running", "paused", "buying_stopped"):
+                st.caption("Abort, pause and resume are applied by the job on its next run, within about 5 minutes. "
+                           "After resuming, that rule stays off until the reserve is back above its level.")
 
-        st.markdown("**Trades**")
-        closed_a = trades_a
-        if len(closed_a):
-            win = 100 * (closed_a["net_pct"] > 0).mean()
-            tt = st.columns(4)
-            tt[0].metric("Closed trades", len(closed_a))
-            tt[1].metric("Win rate", f"{win:.0f}%")
-            tt[2].metric("Average net return per trade", f"{closed_a['net_pct'].mean():+.3f}%")
-            tt[3].metric("Profit / loss from trades", money(closed_a["pnl_gbp"].sum()))
-            lg = closed_a.sort_values("exit_ts", ascending=False).head(100)
-            st.dataframe(lg[["coin", "entry_ts", "exit_ts", "stake", "gross_pct", "spread_pct", "net_pct", "pnl_gbp", "reason", "source"]].round(4),
-                         use_container_width=True, hide_index=True)
-        else:
-            st.write("No closed trades yet.")
-        if acct and acct["open"]:
-            st.markdown("**Open positions**")
-            st.dataframe(pd.DataFrame(acct["open"])[["coin", "entry_ts", "entry_px", "held", "streak", "gain"]].rename(
-                columns={"held": "bars held", "gain": "signal gain %"}).round(5), use_container_width=True, hide_index=True)
+            with st.expander("Thresholds in force and the last re-tune", expanded=True):
+                st.caption(f"Minimum coin price: £{float(s['min_price']):.5f}. It was fixed when this run started; use Restart to change it.")
+                events = store.events()
+                pay = auto.active_payload(events)
+                set_at = next((e["ts"] for e in reversed(events) if e["kind"] == "set_params"), None)
+                if not pay or not pay.get("params"):
+                    src = (pay or {}).get("source", "start")
+                    st.write({"start": "Not yet: waiting for the first recommendation.", "aside": "Standing aside: no recommendation held up on the unseen test period.",
+                              "pause": "Paused."}.get(src, "No thresholds in force."))
+                else:
+                    p_ = pay["params"]
+                    st.write(
+                        f"Source: **{pay.get('source')}** (set {_uk(set_at):%d %b %H:%M}). {'Short' if short else 'Buy'} when a coin has risen at least "
+                        f"{p_['min_streak']} bars in a row, gaining {p_['min_gain']:g}% to {p_['max_gain']:g}%, Bitcoin: {p_['btc_filter']}. "
+                        f"{'Buy back' if short else 'Sell'} at the first of: take profit {p_['take_profit']:g}% net of costs, stop loss {p_['stop_loss']:g}%, "
+                        f"{p_['exit_after_non_rises']} non-{'falling' if short else 'rising'} bar(s), or {p_['max_hold']} bars (0 = off)."
+                    )
+                _fm = s.get("follow_mode", "all"); _fc = s.get("follow_coins", [])
+                st.caption("Following: " + ("all coins that pass the filters" if _fm == "all" else
+                           (f"only {', '.join(_fc) or 'no coins'}" if _fm == "only" else f"all coins except {', '.join(_fc) or 'none'}"))
+                           + f". {len(s.get('universe') or [])} coins in the current universe.")
+                bl = s.get("blend")
+                if s.get("blend_on", True) and bl and bl.get("n"):
+                    n_ = int(bl["n"])
+                    cap_ = int(s.get("blend_max_n", 30) or 0)
+                    n_use = min(n_, cap_) if cap_ else n_
+                    st.caption(f"Weighting: {int(bl.get('count', n_))} recommendation{'s' if int(bl.get('count', n_)) != 1 else ''} counted, n = {n_use}"
+                               f"{' (at the limit)' if cap_ and n_use >= cap_ else ''}. The next one will count 1/{n_use + 1} and "
+                               f"the blend so far {n_use}/{n_use + 1}. Limit: {auto.blend_span_text(cap_, s['retune_every_hours'])}.")
+                    _raw = ((s.get("last_suggestion") or {}).get("vals") or {})
+                    _bl = auto.blend_params(bl)
+                    st.dataframe(pd.DataFrame({"setting": list(_bl), "blend now": list(_bl.values()),
+                                               "latest recommendation": [_raw.get(k) for k in _bl]}),
+                                 use_container_width=True, hide_index=True)
+                ls = s.get("last_suggestion")
+                if ls:
+                    st.caption(f"Last re-tune {_uk(ls['at']):%d %b %H:%M}: {ls['decision'].replace('_', ' ')}.")
+                    if ls.get("row"):
+                        st.dataframe(pd.DataFrame([ls["row"]]), use_container_width=True, hide_index=True)
 
-        with st.expander("Event log"):
-            ev = store.events()
-            if ev:
-                st.dataframe(pd.DataFrame(
-                    [{"time": _uk(e["ts"]), "event": e["kind"], "detail": str({k: v for k, v in e["payload"].items() if k != "recommended_row"})[:220]} for e in reversed(ev)]
-                ), use_container_width=True, hide_index=True)
+            with st.expander("Use my own thresholds (stops automatic re-tuning)"):
+                if s["lock_params"]:
+                    st.warning("Your own thresholds are locked in; automatic re-tuning only makes suggestions.")
+                    if st.button("Unlock and re-tune on next run", key=f"{prefix}_unlock"):
+                        auto.unlock(store)
+                        st.rerun()
+                mp = s["manual_params"] or (auto.SHORT_PARAMS if short else {})
+                q1, q2, q3 = st.columns(3)
+                m_streak = q1.number_input("Rising streak of at least (bars)", 1, 30, int(mp.get("min_streak", 4)), key=f"{prefix}_m_streak")
+                m_min = q1.number_input("Streak gain so far at least (%)", 0.0, 100.0, float(mp.get("min_gain", 0.5)), 0.1, key=f"{prefix}_m_min")
+                m_max = q1.number_input("...and no more than (%)", 0.0, 1000.0, float(mp.get("max_gain", 5.0)), 0.5, key=f"{prefix}_m_max")
+                m_btc = q2.selectbox("Bitcoin over the same period", ["any", "rising", "not_rising"],
+                                     index=["any", "rising", "not_rising"].index(mp.get("btc_filter", "any")), key=f"{prefix}_m_btc")
+                m_tp = q2.number_input("Take profit (% net of spread and fees, 0 = off)", 0.0, 100.0, float(mp.get("take_profit", 3.0)), 0.5, key=f"{prefix}_m_tp")
+                m_sl = q2.number_input("Stop loss (% rise since shorting)" if short else "Stop loss (%, 0 = off)", 0.5 if short else 0.0, 100.0, float(mp.get("stop_loss", 2.0)), 0.5, key=f"{prefix}_m_sl")
+                m_nr = q3.number_input("Non-falling bars in a row (0 = off)" if short else "Non-rising bars in a row (0 = off)", 0, 12, int(mp.get("exit_after_non_rises", 1)), key=f"{prefix}_m_nr")
+                m_hold = q3.number_input("Maximum hold (bars, 0 = off)", 0, 600, int(mp.get("max_hold", 36)), key=f"{prefix}_m_hold")
+                if st.button("Lock these thresholds", key=f"{prefix}_lock"):
+                    auto.set_manual(store, Params(
+                        min_streak=int(m_streak), min_gain=float(m_min), max_gain=float(m_max), btc_filter=m_btc,
+                        take_profit=float(m_tp), stop_loss=float(m_sl), exit_after_non_rises=int(m_nr), max_hold=int(m_hold),
+                        entry_delay=int(s["entry_delay"]), fee_pct=float(s["fee_pct"]), default_spread_pct=float(s["default_spread_pct"]),
+                    ))
+                    st.rerun()
+
+            with st.expander("Settings (apply from the next run)"):
+                new = _auto_form(f"{prefix}_set", fresh_defaults, fresh=False, short=short)
+                if st.button("Save settings", key=f"{prefix}_save"):
+                    auto.update_settings(store, **new)
+                    st.success("Saved. They apply from the next run.")
+            with st.expander("Restart with a fresh reserve"):
+                st.caption("Starts a new run with new money. The old run's trades and equity are kept as a record.")
+                form2 = _auto_form(f"{prefix}_re", fresh_defaults, fresh=True, short=short)
+                if st.button("Restart", key=f"{prefix}_restart"):
+                    begin(store, {**form2, "low": low, "high": high, "max_flat": max_flat})
+                    st.rerun()
+
+        with history:
+            st.markdown("**Trades**")
+            closed_a = trades_a
+            if len(closed_a):
+                win = 100 * (closed_a["net_pct"] > 0).mean()
+                tt = st.columns(4)
+                tt[0].metric("Closed trades", len(closed_a))
+                tt[1].metric("Win rate", f"{win:.0f}%")
+                tt[2].metric("Average net return per trade", f"{closed_a['net_pct'].mean():+.3f}%")
+                tt[3].metric("Profit / loss from trades", money(closed_a["pnl_gbp"].sum()))
+                lg = closed_a.sort_values("exit_ts", ascending=False).head(100)
+                st.dataframe(lg[["coin", "entry_ts", "exit_ts", "stake", "gross_pct", "spread_pct", "net_pct", "pnl_gbp", "reason", "source"]].round(4),
+                             use_container_width=True, hide_index=True)
+            else:
+                st.write("No closed trades yet.")
+            if acct and acct["open"]:
+                st.markdown("**Open positions**")
+                st.dataframe(pd.DataFrame(acct["open"])[["coin", "entry_ts", "entry_px", "held", "streak", "gain"]].rename(
+                    columns={"held": "bars held", "gain": "signal gain %"}).round(5), use_container_width=True, hide_index=True)
+
+            with st.expander("Event log"):
+                ev = store.events()
+                if ev:
+                    st.dataframe(pd.DataFrame(
+                        [{"time": _uk(e["ts"]), "event": e["kind"], "detail": str({k: v for k, v in e["payload"].items() if k != "recommended_row"})[:220]} for e in reversed(ev)]
+                    ), use_container_width=True, hide_index=True)
+    if short:
+        with rules_box:
+            _short_replay(s)
 
 
 with auto_tab:
     _recommender_view("au")
-with short_tab:
+with short_main:
     _recommender_view("sh", short=True)
 
 

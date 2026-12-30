@@ -737,7 +737,7 @@ def _retune(store, s, close, spreads, now, suggest_only=False):
 
 
 # --------------------------------------------------------------------------- step
-def _manual_params(s):
+def manual_params(s):
     """Your own thresholds, with the direction and costs taken from the settings when shorting."""
     p = Params.from_dict(s["manual_params"])
     if s.get("side") == "short":
@@ -787,7 +787,7 @@ def step(store, load_close, load_spreads, now=None, force_retune=False, log=prin
         else:
             close_full = load_close()
             coins = s["universe"] or _universe(close_full, s)
-        _set_params(store, now, _manual_params(s), coins, "manual")
+        _set_params(store, now, manual_params(s), coins, "manual")
         s["manual_pending"], s["universe"] = False, list(coins)
         if not s["slots"] and not s["slots_resolved"]:
             s["slots_resolved"] = max(1, math.ceil(max(4, len(coins) // 4)))
@@ -797,7 +797,7 @@ def step(store, load_close, load_spreads, now=None, force_retune=False, log=prin
         if at is None or (now - pd.Timestamp(at)).total_seconds() / 3600 >= s["retune_every_hours"]:
             coins = load_universe(s)
             if set(coins) != set(s["universe"]):
-                _set_params(store, now, _manual_params(s), coins, "manual")
+                _set_params(store, now, manual_params(s), coins, "manual")
             s.update(universe=list(coins), universe_at=_iso(now))
             store.put_settings(s)
     if due or (running and s["lock_params"] and force_retune):
