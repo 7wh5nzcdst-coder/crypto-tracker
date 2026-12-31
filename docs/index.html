@@ -30,8 +30,15 @@ svg{width:100%;height:64px;display:block}svg[hidden]{display:none}
 button.row{background:none;color:inherit;font-weight:400;text-align:left;border-radius:0;padding:6px 0;border-top:1px solid var(--line);cursor:pointer}
 button.row:first-of-type{border-top:0}button.row>span:first-child{flex:1;min-width:0}
 button.row::after{content:"";flex:none;width:7px;height:7px;margin:7px 4px 0 0;border:solid var(--mute);border-width:0 2px 2px 0;transform:rotate(45deg)}
+button.row[aria-haspopup]::after{transform:rotate(-45deg);margin-top:8px}
 button.row[aria-expanded=true]::after{margin-top:11px;transform:rotate(225deg)}
 .path{padding:2px 0 12px}.path svg{height:auto;touch-action:pan-y}.path text{fill:var(--mute);font-size:12px}.row .mute{white-space:pre-line}
+dialog{width:min(520px,100%);max-width:none;max-height:88dvh;margin:auto auto 0;padding:0;border:0;border-radius:16px 16px 0 0;background:var(--card);color:var(--fg);overflow:auto;overscroll-behavior:contain}
+dialog::backdrop{background:rgba(0,0,0,.5)}html:has(dialog[open]){overflow:hidden}
+@media (min-width:560px){dialog{margin:auto;border-radius:16px}}
+.sheetTop{position:sticky;top:0;z-index:1;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 16px;background:var(--card);border-bottom:1px solid var(--line)}
+.sheetTop h2{margin:0;font-size:18px;color:var(--fg);text-transform:none;letter-spacing:0;overflow-wrap:anywhere}.sheetTop button{width:auto;padding:8px 14px}
+.sheetBody{padding:14px 16px calc(env(safe-area-inset-bottom) + 20px)}
 </style>
 </head>
 <body>
@@ -51,6 +58,12 @@ button.row[aria-expanded=true]::after{margin-top:11px;transform:rotate(225deg)}
   <section><h2>Open positions</h2><div id="open" class="mute">None</div></section>
   <section><h2>Closed trades</h2><div id="totals" class="mute"></div><div id="trades" class="mute">None yet</div></section>
   <section><h2>Events</h2><div id="events" class="mute">None yet</div></section>
+  <dialog id="trade" aria-labelledby="tradeCoin">
+    <div class="sheetTop"><h2 id="tradeCoin"></h2><button id="tradeClose" class="quiet">Close</button></div>
+    <div class="sheetBody"><div id="tradeResult" class="big"></div><div id="tradeWhy"></div><div id="tradeFacts" style="margin-top:8px"></div>
+      <h3>Price while it was open</h3><div id="tradePath" class="path"></div>
+      <div id="tradeIn"></div><div id="tradeOut"></div><div id="tradeRules" class="mute"></div></div>
+  </dialog>
   <div class="mute">View only. Paper trading, no real money.</div>
 </main>
 <script>
@@ -110,13 +123,13 @@ function drawPath(box, trade, path) {
   const leave = () => { guide.setAttribute("visibility", "hidden"); dot.setAttribute("cx", X(z[0])); dot.setAttribute("cy", Y(z[1])); at.textContent = rest; };
   g.onpointerdown = g.onpointermove = point; g.onpointerleave = g.onpointercancel = leave;
 }
-function tappable(row, trade) {                   // a tap opens or closes the price chart under the row
+function tappable(row, trade) {                   // a tap opens a closed trade's pop-up, or the price chart under an open position
+  if (trade.done) { row.type = "button"; row.setAttribute("aria-haspopup", "dialog"); row.onclick = () => openTrade(trade); return; }
   const key = [trade.short, trade.coin, trade.at].join("|"), box = document.createElement("div");
   box.className = "path";
   const open = async () => {
     row.setAttribute("aria-expanded", "true"); row.after(box);
     if (paths[key]) drawPath(box, trade, paths[key]); else box.textContent = "Loading prices…";
-    if (paths[key] && paths[key].closed) return;   // a closed trade's prices don't change
     try {
       paths[key] = await rpc("app_price_path", {p_short:trade.short, p_coin:trade.coin, p_at:trade.at}) || {points:[]};
       if (box.isConnected) drawPath(box, trade, paths[key]);
@@ -126,6 +139,37 @@ function tappable(row, trade) {                   // a tap opens or closes the p
   row.onclick = () => { if (shown.delete(key)) { row.setAttribute("aria-expanded", "false"); box.remove(); } else { shown.add(key); open(); } };
   if (shown.has(key)) open();
 }
+function openTrade(trade) {                        // the pop-up for a closed trade
+  const t = trade.done, key = [trade.short, trade.coin, trade.at].join("|"), pop = $("trade"), box = $("tradePath");
+  pop.dataset.key = key;
+  $("tradeCoin").textContent = trade.coin + (trade.short ? " short" : "");
+  $("tradeResult").textContent = `${change(Number(t.net_pct))} · ${signed(t.pnl_gbp)}`;
+  $("tradeResult").className = "big " + (t.pnl_gbp < 0 ? "down" : "up");
+  $("tradeWhy").textContent = closedWhy(t.reason, trade.short);
+  const fill = d => {
+    const facts = [["Closed", when(t.exit_ts)]], p = d && d.rules;
+    if (d && d.entry_ts) {
+      facts.unshift(["Opened", when(d.entry_ts)]);
+      facts.push(["Held for", mins((new Date(t.exit_ts) - new Date(d.entry_ts)) / 300000)], ["Started at", money(d.stake)], ["Finished at", money(d.stake + t.pnl_gbp)]);
+      if (d.streak) facts.push([trade.short ? "Shorted after" : "Bought after", `${d.streak} rise${d.streak === 1 ? "" : "s"} in a row, up ${pct(d.gain)}`]);
+    }
+    rows($("tradeFacts"), facts, "");
+    const lists = p ? ruleLists(p, trade.short) : [[], []];
+    ruleGroup($("tradeIn"), trade.short ? "Rules it was shorted under" : "Rules it was bought under", lists[0]);
+    ruleGroup($("tradeOut"), trade.short ? "Rules it was bought back under (whichever came first)" : "Rules it was sold under (whichever came first)", lists[1]);
+    $("tradeRules").textContent = p ? (SOURCES[d.source] ? `How these rules were set: ${SOURCES[d.source][0].toLowerCase()}${SOURCES[d.source].slice(1)}` : "") : d ? "The rules for this trade weren't recorded." : "";
+  };
+  const draw = () => { fill(paths[key]); drawPath(box, trade, paths[key]); };
+  if (!pop.open) pop.showModal();
+  pop.scrollTop = 0;
+  if (paths[key]) { draw(); return; }
+  fill(null); box.textContent = "Loading prices and rules…";
+  rpc("app_price_path", {p_short:trade.short, p_coin:trade.coin, p_at:trade.at})
+    .then(d => { paths[key] = d || {points:[]}; if (pop.open && pop.dataset.key === key) draw(); })
+    .catch(() => { if (pop.dataset.key === key) box.textContent = "Couldn't load the prices and rules. Close this and try again."; });
+}
+$("tradeClose").onclick = () => $("trade").close();
+$("trade").onclick = e => { if (e.target === $("trade")) $("trade").close(); };   // a tap outside the pop-up
 function rows(el, items, empty) {
   el.replaceChildren(); el.className = items.length ? "" : "mute";
   if (!items.length) { el.textContent = empty; return; }
@@ -170,6 +214,17 @@ function showTimes(s) {
   const note = off || !q.at ? "" : FOUND[q.decision] || "";
   $("searchNote").textContent = short ? note.replace("buying is on hold", "shorting is on hold") : note;
 }
+function ruleLists(p, isShort) {                   // the opening and closing rules, in words
+  const buy = [["Rises in a row", `${p.min_streak} or more (${mins(p.min_streak)})`],
+               ["Gain over those rises", p.max_gain >= 100 ? `${pct(p.min_gain)} or more` : `${pct(p.min_gain)} to ${pct(p.max_gain)}`]];
+  if (p.btc_filter !== "any") buy.push(["Bitcoin over the same time", p.btc_filter === "rising" ? "Rising" : "Not rising"]);
+  const sell = [];
+  if (p.take_profit) sell.push(["Profit after costs reaches", pct(p.take_profit)]);
+  if (p.stop_loss) sell.push([isShort ? "Price rises by another" : "Price falls by", pct(p.stop_loss)]);
+  if (p.exit_after_non_rises) sell.push([isShort ? "No fall for" : "No rise for", mins(p.exit_after_non_rises)]);
+  if (p.max_hold) sell.push(["Held for", mins(p.max_hold)]);
+  return [buy, sell];
+}
 function showRules(s) {
   showTimes(s);
   const r = s.rules, off = ["stopped", "aborted"].includes(s.status), p = !off && r ? r.params : null;
@@ -179,14 +234,7 @@ function showRules(s) {
     ruleGroup($("buyRules"), "", []); ruleGroup($("sellRules"), "", []); return;
   }
   $("ruleInfo").textContent = (SOURCES[r.source] || "In use") + (r.coins ? ` · ${r.coins} coins watched` : "");
-  const buy = [["Rises in a row", `${p.min_streak} or more (${mins(p.min_streak)})`],
-               ["Gain over those rises", p.max_gain >= 100 ? `${pct(p.min_gain)} or more` : `${pct(p.min_gain)} to ${pct(p.max_gain)}`]];
-  if (p.btc_filter !== "any") buy.push(["Bitcoin over the same time", p.btc_filter === "rising" ? "Rising" : "Not rising"]);
-  const sell = [];
-  if (p.take_profit) sell.push(["Profit after costs reaches", pct(p.take_profit)]);
-  if (p.stop_loss) sell.push([short ? "Price rises by another" : "Price falls by", pct(p.stop_loss)]);
-  if (p.exit_after_non_rises) sell.push([short ? "No fall for" : "No rise for", mins(p.exit_after_non_rises)]);
-  if (p.max_hold) sell.push(["Held for", mins(p.max_hold)]);
+  const [buy, sell] = ruleLists(p, short);
   ruleGroup($("buyRules"), short ? "Shorts when" : "Buys when", buy);
   ruleGroup($("sellRules"), short ? "Buys back at whichever comes first" : "Sells at whichever comes first", sell);
   const keys = ["take_profit", "stop_loss", "exit_after_non_rises", "max_hold"];
@@ -258,7 +306,7 @@ async function load() {
     }), "None");
     const n = s.totals ? s.totals.trades : s.trades.length;
     $("totals").textContent = n ? `${n} trade${n === 1 ? "" : "s"} · net ${signed(s.totals.pnl)}` + (n > s.trades.length ? ` · showing the latest ${s.trades.length}` : "") : "";
-    rows($("trades"), s.trades.map(t => [t.coin, `${Number(t.net_pct).toFixed(2)}% · ${signed(t.pnl_gbp)}`, t.pnl_gbp < 0 ? "down" : "up", `Closed ${when(t.exit_ts)}\n${closedWhy(t.reason, wanted)}`, {short:wanted, coin:t.coin, at:t.exit_ts}]), "None yet");
+    rows($("trades"), s.trades.map(t => [t.coin, `${Number(t.net_pct).toFixed(2)}% · ${signed(t.pnl_gbp)}`, t.pnl_gbp < 0 ? "down" : "up", `Closed ${when(t.exit_ts)}`, {short:wanted, coin:t.coin, at:t.exit_ts, done:t}]), "None yet");
     rows($("events"), s.events.map(e => [NAMES[e.kind] || e.kind, when(e.ts)]), "None yet");
     document.querySelectorAll("section").forEach(x => x.hidden = false);
     $("ask").hidden = !showAsk(s);
