@@ -137,6 +137,10 @@ function rows(el, items, empty) {
 }
 let short = location.hash === "#shorting";      // which recommender the page is showing
 const NAMES = {abort:"Abort: closed everything", buy_stop:"New trades stopped", start:"Started", stop:"Stopped", pause:"Paused", resume:"Resumed", resume_buying:"New trades resumed", data_gap:"Data gap"};
+const WHY = {"stop loss":["Stop loss: the price fell too far", "Stop loss: the price rose too far"], "take profit":["Reached its profit target", "Reached its profit target"],
+  "streak broke":["The price stopped rising", "The price stopped falling"], "max hold":["Held for the longest time allowed", "Held for the longest time allowed"],
+  abort:["Everything was closed by an abort", "Everything was closed by an abort"]};
+const closedWhy = (reason, isShort) => WHY[reason] ? WHY[reason][isShort ? 1 : 0] : reason ? "Reason: " + reason : "Reason not recorded";
 const SOURCES = {auto:"Chosen automatically", manual:"Locked rules", relaxed:"Chosen by you, with relaxed safety checks", resume:"Resumed after a pause"};
 const NO_RULES = {start:"Waiting for the first search to finish.", pause:"Paused, so no rules are in use.", aside:"No rules passed the safety checks, so it isn't buying."};
 const pct = n => Number(Number(n).toFixed(2)) + "%";
@@ -242,7 +246,7 @@ async function load() {
     }), "None");
     const n = s.totals ? s.totals.trades : s.trades.length;
     $("totals").textContent = n ? `${n} trade${n === 1 ? "" : "s"} · net ${signed(s.totals.pnl)}` + (n > s.trades.length ? ` · showing the latest ${s.trades.length}` : "") : "";
-    rows($("trades"), s.trades.map(t => [`${t.coin} · ${when(t.exit_ts)}`, `${Number(t.net_pct).toFixed(2)}% · ${signed(t.pnl_gbp)}`, t.pnl_gbp < 0 ? "down" : "up", "", {short:wanted, coin:t.coin, at:t.exit_ts}]), "None yet");
+    rows($("trades"), s.trades.map(t => [t.coin, `${Number(t.net_pct).toFixed(2)}% · ${signed(t.pnl_gbp)}`, t.pnl_gbp < 0 ? "down" : "up", `Closed ${when(t.exit_ts)}\n${closedWhy(t.reason, wanted)}`, {short:wanted, coin:t.coin, at:t.exit_ts}]), "None yet");
     rows($("events"), s.events.map(e => [NAMES[e.kind] || e.kind, when(e.ts)]), "None yet");
     document.querySelectorAll("section").forEach(x => x.hidden = false);
     $("ask").hidden = !showAsk(s);
