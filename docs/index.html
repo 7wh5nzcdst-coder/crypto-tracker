@@ -38,7 +38,7 @@ dialog::backdrop{background:rgba(0,0,0,.5)}html:has(dialog[open]){overflow:hidde
 .sheetTop h2{margin:0;font-size:18px;color:var(--fg);text-transform:none;letter-spacing:0;overflow-wrap:anywhere}.sheetTop button{width:auto;padding:8px 14px}
 .sheetBody{padding:14px 16px calc(env(safe-area-inset-bottom) + 20px)}
 #closeBox{margin:12px 0 4px;display:grid;gap:8px}#closeForm{display:grid;gap:8px}#closeForm[hidden],#closeBox[hidden],#closeBox [hidden]{display:none}
-button.line{background:none;color:var(--down);border:1px solid var(--line)}
+button.line{background:none;color:var(--down);border:1px solid var(--line)}button.plain{color:var(--accent);margin-top:8px}button[hidden]{display:none}
 #closePin{font:inherit;width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
 </style>
 </head>
@@ -57,7 +57,7 @@ button.line{background:none;color:var(--down);border:1px solid var(--line)}
   <section><h2>Coins held at once</h2><div id="peakRows" class="mute"></div></section>
   <section><h2>Current rules</h2><div id="ruleInfo" class="mute"></div><div id="ruleTimes"></div><div id="searchNote" class="mute"></div><div id="buyRules"></div><div id="sellRules"></div><div id="ruleNote" class="mute"></div></section>
   <section><h2>Open positions</h2><div id="open" class="mute">None</div></section>
-  <section><h2>Closed trades</h2><div id="totals" class="mute"></div><div id="trades" class="mute">None yet</div></section>
+  <section><h2>Closed trades</h2><div id="totals" class="mute"></div><div id="trades" class="mute">None yet</div><button id="allOpen" class="line plain" hidden></button></section>
   <section><h2>Events</h2><div id="events" class="mute">None yet</div></section>
   <section><h2>Past runs</h2><div class="mute">Each restart with a fresh reserve starts a new run. Tap an earlier one to look through it.</div><div id="runs" class="mute" style="margin-top:6px">Loading…</div></section>
   <dialog id="run" aria-labelledby="runTitle">
@@ -66,6 +66,10 @@ button.line{background:none;color:var(--down);border:1px solid var(--line)}
       <svg id="runCurve" viewBox="0 0 100 40" preserveAspectRatio="none" role="img" aria-label="Account value over the run" hidden></svg>
       <div id="runFacts" style="margin-top:8px"></div><div id="runIn"></div><div id="runOut"></div><div id="runRules" class="mute"></div>
       <h3>Trades</h3><div id="runTrades" class="mute"></div></div>
+  </dialog>
+  <dialog id="all" aria-labelledby="allTitle">
+    <div class="sheetTop"><h2 id="allTitle"></h2><button id="allClose" class="quiet">Done</button></div>
+    <div class="sheetBody"><div id="allTotals" class="mute"></div><div id="allTrades" class="mute"></div></div>
   </dialog>
   <dialog id="trade" aria-labelledby="tradeCoin">
     <div class="sheetTop"><h2 id="tradeCoin"></h2><button id="tradeClose" class="quiet">Done</button></div>
@@ -334,6 +338,23 @@ function drawCurve(el, values) {
 }
 const closedRows = (trades, isShort) => trades.map(t => [t.coin, `${Number(t.net_pct).toFixed(2)}% · ${signed(t.pnl_gbp)}`, t.pnl_gbp < 0 ? "down" : "up",
   `Closed ${when(t.exit_ts)}`, {short:isShort, coin:t.coin, at:t.exit_ts, done:t}]);
+const LATEST = 10;                                // closed trades on the page; the rest are in the pop-up
+function showTrades(s, isShort) {
+  const got = s.trades, n = s.totals ? s.totals.trades : got.length, some = n > got.length;
+  const avg = got.reduce((a, t) => a + Number(t.net_pct), 0) / (got.length || 1), wins = got.filter(t => t.pnl_gbp > 0).length;
+  const sum = [["Closed trades", String(n)], [some ? `Average of the latest ${got.length}, after costs` : "Average per trade, after costs", change(avg), avg < 0 ? "down" : "up"],
+    ["Made a profit", `${wins} of ${got.length} (${Math.round(wins / (got.length || 1) * 100)}%)`], ["Total from closed trades", signed(s.totals ? s.totals.pnl : 0), s.totals && s.totals.pnl < 0 ? "down" : "up"]];
+  const items = closedRows(got, isShort);
+  rows($("totals"), n ? sum : [], ""); rows($("allTotals"), n ? sum : [], "");
+  ruleGroup($("trades"), n > LATEST ? `Latest ${LATEST}` : "Trades", items.slice(0, LATEST));
+  if (!n) $("trades").textContent = "None yet";
+  $("allOpen").hidden = n <= LATEST; $("allOpen").textContent = some ? `See the latest ${got.length} trades` : `See all ${n} trades`;
+  $("allTitle").textContent = isShort ? "Closed shorts" : "Closed trades";
+  ruleGroup($("allTrades"), some ? `Latest ${got.length}, newest first` : "All trades, newest first", items);
+}
+$("allOpen").onclick = () => { $("all").showModal(); $("all").scrollTop = 0; };
+$("allClose").onclick = () => $("all").close();
+$("all").onclick = e => { if (e.target === $("all")) $("all").close(); };
 const runs = {};                                  // past runs already opened; they never change
 function openRun(r, isShort) {
   const pop = $("run"), key = isShort + "|" + r.run, gain = r.equity - r.reserve, n = r.trades;
@@ -402,9 +423,7 @@ async function load() {
          closing:(s.closing || []).some(c => c.coin === p.coin && c.entry_ts === p.entry_ts)}];
     });
     rows($("open"), openItems, "None"); refreshTrade(openItems.map(x => x[4]));
-    const n = s.totals ? s.totals.trades : s.trades.length;
-    $("totals").textContent = n ? `${n} trade${n === 1 ? "" : "s"} · net ${signed(s.totals.pnl)}` + (n > s.trades.length ? ` · showing the latest ${s.trades.length}` : "") : "";
-    rows($("trades"), closedRows(s.trades, wanted), "None yet");
+    showTrades(s, wanted);
     rows($("events"), s.events.map(e => [NAMES[e.kind] || e.kind, when(e.ts)]), "None yet");
     document.querySelectorAll("section").forEach(x => x.hidden = false);
     $("ask").hidden = !showAsk(s);
