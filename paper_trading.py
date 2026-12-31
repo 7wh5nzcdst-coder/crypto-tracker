@@ -931,7 +931,17 @@ def new_account(reserve, slots, start_ts):
         "reserve": float(reserve), "slots": int(slots), "start_ts": start.isoformat(), "last_ts": None,
         "realised": 0.0, "peak_eq": float(reserve), "open": [], "free_ts": {}, "aborted": None, "blocked": 0,
         "buy_stopped": None, "buy_override": False,
+        "peak_held": 0,          # most coins held at once so far
+        "turned_away": None,     # {"ts", "coins", "want"}: coins that qualified while every place was full
     }
+
+
+def set_places(acct, slots):
+    """Change how many coins the account may hold at once. New stakes are reserve / slots; coins held keep theirs."""
+    for pos in acct["open"]:
+        pos.setdefault("stake", acct["reserve"] / acct["slots"])
+    if int(slots) != acct["slots"]:
+        acct["slots"], acct["turned_away"] = int(slots), None
 
 
 def advance_account(acct, close, spreads, schedule, floor_pct=0.0, basis="start",
@@ -940,7 +950,8 @@ def advance_account(acct, close, spreads, schedule, floor_pct=0.0, basis="start"
 
     Rules with side "short" sell borrowed coins and buy them back; everything else works the same.
     close must include some bars BEFORE the first new bar (2 hours is plenty) so streaks
-    and gains can be measured. Open positions keep the exit rules they were bought under.
+    and gains can be measured. Open positions keep the exit rules and the stake they were bought with.
+    A new stake is reserve / slots, and is only placed if the money is not already in other coins.
     The input account is not modified.
     """
     acct = copy.deepcopy(acct)
@@ -958,6 +969,8 @@ def advance_account(acct, close, spreads, schedule, floor_pct=0.0, basis="start"
     i0 = max(i0, 1)
     stake = acct["reserve"] / acct["slots"]
     reserve = acct["reserve"]
+    for pos in acct["open"]:
+        pos.setdefault("stake", stake)
 
     sched = sorted(schedule, key=lambda r: pd.Timestamp(r[0]))
     segs = []
@@ -999,14 +1012,14 @@ def advance_account(acct, close, spreads, schedule, floor_pct=0.0, basis="start"
 
     def finish(pos, t, why):
         net = (mark(pos, t) - 1) * 100
-        acct["realised"] += stake * net / 100
+        acct["realised"] += pos["stake"] * net / 100
         acct["free_ts"][pos["coin"]] = ts[t].isoformat()
         c = cache[pos["coin"]]["c"]
         new_trades.append({
             "coin": pos["coin"], "entry_ts": pos["entry_ts"], "exit_ts": ts[t].isoformat(),
-            "entry_px": pos["entry_px"], "exit_px": float(c[t]), "stake": stake,
+            "entry_px": pos["entry_px"], "exit_px": float(c[t]), "stake": pos["stake"],
             "gross_pct": price_gain(pos["entry_px"], c[t], pos["params"].get("side", "long")), "spread_pct": pos["sp"] * 100,
-            "net_pct": net, "pnl_gbp": stake * net / 100, "reason": why, "source": pos["source"],
+            "net_pct": net, "pnl_gbp": pos["stake"] * net / 100, "reason": why, "source": pos["source"],
             "streak": pos["streak"], "signal_gain_pct": pos["gain"],
         })
 
@@ -1038,7 +1051,7 @@ def advance_account(acct, close, spreads, schedule, floor_pct=0.0, basis="start"
         acct["open"] = still
 
         if acct["aborted"] is None and (floor_pct > 0 or forced is not None):   # 2. sell-everything rule
-            eq_now = reserve + acct["realised"] + sum(stake * (mark(p_, t) - 1) for p_ in acct["open"])
+            eq_now = reserve + acct["realised"] + sum(p_["stake"] * (mark(p_, t) - 1) for p_ in acct["open"])
             level = floor_pct / 100 * (reserve if basis == "start" else acct["peak_eq"])
             if forced is not None:
                 hit = ts[t] >= (forced.tz_convert(ts.tz) if ts.tz is not None and forced.tzinfo else forced)
@@ -1057,7 +1070,7 @@ def advance_account(acct, close, spreads, schedule, floor_pct=0.0, basis="start"
                     acct["open"] = []
 
         if acct["aborted"] is None and acct.get("buy_stopped") is None and stop_buy_pct > 0:   # 2b. stop-buying rule
-            eq_now = reserve + acct["realised"] + sum(stake * (mark(p_, t) - 1) for p_ in acct["open"])
+            eq_now = reserve + acct["realised"] + sum(p_["stake"] * (mark(p_, t) - 1) for p_ in acct["open"])
             level = stop_buy_pct / 100 * (reserve if stop_buy_basis == "start" else acct["peak_eq"])
             if acct.get("buy_override"):                           # you pressed Resume buying: rule re-arms once equity is back above its level
                 if eq_now >= level:
@@ -1070,24 +1083,32 @@ def advance_account(acct, close, spreads, schedule, floor_pct=0.0, basis="start"
                 }
 
         if acct["aborted"] is None and acct.get("buy_stopped") is None:   # 3. new buys
-            held = {o["coin"] for o in acct["open"]}
+            held, turned = {o["coin"] for o in acct["open"]}, []
             for coin, sig, si in sorted(by_bar.get(t, []), key=lambda r: (-cache[r[0]]["streak"][r[1]], r[0])):
                 if coin in held or (coin in acct["free_ts"] and ts[sig] <= pd.Timestamp(acct["free_ts"][coin]).tz_convert(ts.tz)):
                     continue
                 if len(acct["open"]) >= acct["slots"]:
                     acct["blocked"] += 1
+                    if coin not in turned:
+                        turned.append(coin)
                     continue
+                if sum(o["stake"] for o in acct["open"]) + stake > reserve + max(0.0, acct["realised"]) + 1e-6:
+                    continue                                       # there is a place, but the money is still in coins with larger stakes
                 q = segs[si][2]
                 d = cache[coin]
                 acct["open"].append({
                     "coin": coin, "entry_ts": ts[t].isoformat(), "entry_px": float(d["c"][t]), "params": q.to_dict(),
                     "sp": spreads.get(coin, q.default_spread_pct) / 100, "fee": q.fee_pct / 100,
                     "nonrise": 0, "held": 0, "streak": int(d["streak"][sig]), "gain": float(d["gain"][sig]),
-                    "source": "auto",
+                    "source": "auto", "stake": stake,
                 })
                 held.add(coin)
+            if turned:
+                want = max(len(acct["open"]) + len(turned), (acct.get("turned_away") or {}).get("want", 0))
+                acct["turned_away"] = {"ts": ts[t].isoformat(), "coins": turned, "want": want}
+        acct["peak_held"] = max(acct.get("peak_held", 0), len(acct["open"]))
 
-        eq = reserve + acct["realised"] + sum(stake * (mark(p_, t) - 1) for p_ in acct["open"])   # 4. value at the bid
+        eq = reserve + acct["realised"] + sum(p_["stake"] * (mark(p_, t) - 1) for p_ in acct["open"])   # 4. value at the bid
         points.append((ts[t].isoformat(), float(eq), len(acct["open"])))
         acct["peak_eq"] = max(acct["peak_eq"], eq)
     acct["last_ts"] = ts[n - 1].isoformat()

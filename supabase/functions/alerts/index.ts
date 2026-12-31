@@ -1,6 +1,6 @@
 // Sends the Home Screen page's push alerts. Run every 5 minutes by pg_cron, so it keeps
 // working if the GitHub collector stops. Alerts: abort rules, no rules
-// passing the safety checks (a choice to make), collector stale, daily P&L.
+// passing the safety checks or every place full (choices to make), collector stale, daily P&L.
 // The abort and daily alerts are sent for the buying and the shorting recommender separately.
 import webpush from "npm:web-push@3.6.7";
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
@@ -102,6 +102,16 @@ async function recommenderAlerts(subs: Sub[], book: Book, s: any): Promise<strin
     const until = q.deadline ? new Date(q.deadline) : new Date(new Date(ev.ts).getTime() + 3 * 3600e3);
     if (until < new Date() || s.choice?.id !== q.id || s.choice?.picked) continue;
     if (await once(`${book.id}ask:${ev.n}:${ev.ts}`, subs, q.title, q.body)) sent.push(q.title);
+  }
+
+  // Every place is full and another coin qualified: raise the peak? Only while the question is open.
+  const { data: peaks, error: pe } = await db.from(book.events).select("n, ts, payload")
+    .eq("kind", "peak_ask").order("n", { ascending: false }).limit(1);
+  if (pe) throw pe;
+  for (const ev of peaks ?? []) {
+    const q = JSON.parse(ev.payload);
+    if (s.peak?.ask?.id !== q.id || s.peak.ask.picked || s.status !== "running") continue;
+    if (await once(`${book.id}peak:${ev.n}:${ev.ts}`, subs, q.title, q.body)) sent.push(q.title);
   }
 
   // Daily profit and loss summary

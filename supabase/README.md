@@ -8,5 +8,6 @@
 The database objects were created as migrations `push_alerts` and `push_alerts_schedule`.
 Migration `app_summary_current_rules` added `rules` (the thresholds in force) to `app_summary`.
 Migration `app_summary_choice` added `choice` (the question asked when no rules pass the safety checks) and `checks_relaxed` to both summaries.
+Migration `app_peak` (see `app_peak.sql`) added `peak` (coins held at once, the stake and the question about raising it) to both summaries, and made `app_open_values` use each position's own stake.
 Migration `app_open_values` (see `app_open_values.sql`) added starting and current values to each open position in both summaries.
 Migration `app_summary_last_search` added `search` (time and outcome of the last re-tune).

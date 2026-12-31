@@ -1036,6 +1036,38 @@ def _choice_view(prefix, store, s, short):
             st.rerun()
 
 
+def _peak_view(prefix, store, s, acct, slots, reserve, short):
+    """The most coins held at once, the stake it gives, and the question asked when every place is full."""
+    q, e = s.get("peak_ask"), auto.pending_peak(store, s)
+    held = acct.get("peak_held", 0) if acct else 0
+    if e:
+        to = e["payload"]["to"]
+        st.success((f"You chose to keep the peak at {slots}." if to is None else f"You set the peak to {to}.")
+                   + " It applies on the next run, within about 5 minutes.")
+    elif q and s["status"] == "running":
+        with st.container(border=True):
+            st.markdown(f"**All {slots} places are full**")
+            st.write(f"At {_uk(q['at']):%d %b %H:%M} another coin qualified but there was no room. Raise the peak? "
+                     "A higher peak means a smaller stake in each new coin. Coins you already hold keep their stake, "
+                     "so extra places open up as those are closed.")
+            cols = st.columns(len(q["options"]) + 1)
+            for i, o in enumerate(q["options"]):
+                if cols[i].button(f"Raise to {o['to']} ({money(o['stake'])} each)", type="primary" if i == 0 else "secondary", key=f"{prefix}_peak_{i}"):
+                    auto.choose_peak(store, o["to"])
+                    st.rerun()
+            if cols[-1].button(f"Keep it at {slots}", key=f"{prefix}_peak_keep"):
+                auto.choose_peak(store, None)
+                st.rerun()
+            st.caption(f"It stays at {slots} unless you raise it. If you keep it, you won't be asked again for {auto.PEAK_SNOOZE_HOURS} hours.")
+    with st.expander("Coins held at once and the stake"):
+        st.write(f"The reserve is split across the peak: {money(reserve)} / {slots} = **{money(reserve / slots)}** for each new coin. "
+                 f"The most held at once in this run is **{held}**.")
+        to = st.number_input("Peak (most coins held at once)", 1, 1000, slots, key=f"{prefix}_peak_to")
+        if st.button("Change the peak", disabled=int(to) == slots, key=f"{prefix}_peak_set"):
+            auto.choose_peak(store, int(to))
+            st.rerun()
+
+
 def _recommender_view(prefix, short=False):
     """One automatic recommender: the original (buys rising coins) or the shorting copy."""
     store = get_auto_store("short" if short else "auto")
@@ -1121,8 +1153,9 @@ def _recommender_view(prefix, short=False):
             m[4].metric(
                 "Buy-back level" if short else "Sell-everything level", money(sell_level) if sell_pct > 0 else "off",
                 help=f"{sell_pct:g}% of {ABORT_BASIS[sell_basis]}")
-            m[5].metric("Coins held / slots", f"{len(acct['open']) if acct else 0} / {slots or '–'}")
-            m[6].metric("Stake per coin", money(reserve / slots) if slots else "–")
+            m[5].metric("Coins held / peak", f"{len(acct['open']) if acct else 0} / {slots or '–'}",
+                        help=f"Most held at once in this run: {acct.get('peak_held', 0) if acct else 0}. The peak is the most it may hold.")
+            m[6].metric("Stake per new coin", money(reserve / slots) if slots else "–", help="The starting reserve divided by the peak.")
             m[7].metric("Number of trades", len(trades_a) + (len(acct["open"]) if acct else 0),
                         help=f"{'Shorts opened' if short else 'Buys made'} in this run: {len(trades_a)} closed and {len(acct['open']) if acct else 0} still open")
             if not slots:
@@ -1141,6 +1174,8 @@ def _recommender_view(prefix, short=False):
 
         with rules_box:
             _choice_view(prefix, store, s, short)
+            if slots:
+                _peak_view(prefix, store, s, acct, slots, reserve, short)
             st.markdown("**Controls**")
             b1, b2, b3, b4 = st.columns(4)
             if s["status"] == "running" and b1.button("Pause (stop new shorts)" if short else "Pause (stop new buys)", key=f"{prefix}_pause"):
@@ -1267,12 +1302,12 @@ def _recommender_view(prefix, short=False):
                 with get_engine().connect() as conn:
                     px = dict(conn.execute(text("SELECT DISTINCT ON (product) product, close FROM crypto_5m WHERE product = ANY(:c) "
                                                 "AND close IS NOT NULL ORDER BY product, ts DESC"), {"c": list(op["coin"])}).fetchall())
-                stake = acct["reserve"] / acct["slots"]
+                stakes = [o.get("stake", acct["reserve"] / acct["slots"]) for o in acct["open"]]
                 op["latest price"] = op["coin"].map(px)
-                op["starting value £"] = round(stake, 2)
-                op["value now £"] = [round(stake * position_value(o["entry_px"], px[o["coin"]], o["sp"], o["fee"], o["params"].get("side", "long"),
+                op["starting value £"] = [round(x, 2) for x in stakes]
+                op["value now £"] = [round(x * position_value(o["entry_px"], px[o["coin"]], o["sp"], o["fee"], o["params"].get("side", "long"),
                                                                   o["params"].get("borrow_pct", 0.0), o["held"]), 2) if o["coin"] in px else None
-                                     for o in acct["open"]]
+                                     for o, x in zip(acct["open"], stakes)]
                 st.dataframe(op[["coin", "entry_ts", "starting value £", "value now £", "entry_px", "latest price", "held", "streak", "gain"]].rename(
                     columns={"held": "bars held", "gain": "signal gain %"}).round(5), use_container_width=True, hide_index=True)
                 st.caption("Value now is what the position would be worth if closed at the coin's latest price, after costs.")

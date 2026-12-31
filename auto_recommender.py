@@ -32,7 +32,7 @@ import pandas as pd
 
 from paper_trading import (
     BTC_PAIRS, SPACE, Params, advance_account, apply_follow, gbp_factor, new_account, optimise, pick_universe,
-    score_params,
+    score_params, set_places,
 )
 
 HISTORY_HOURS = 2    # earlier bars read on each update
@@ -43,6 +43,9 @@ DEFAULTS = {
     "reserve": 100.0,
     "slots": 0,                      # coins held at once; 0 = work it out from the first recommendation
     "slots_resolved": 0,
+    "peak_ask": None,                # the open question: raise the number of coins held at once? (see _ask_peak)
+    "peak_snooze": None,             # after "keep it", don't ask again before this time
+    "peak_done_n": 0,                # the last answer or change already applied
     "slots_margin_pct": 10.0,        # extra slots on top of the expected peak
     "retune_every_hours": 24.0,
     "train_share": 70, "min_trades": 30, "require_positive": True, "effort": 400,
@@ -645,6 +648,8 @@ def start(store, overrides=None, now=None):
     """Begin (or begin again) with a fresh reserve. Settings not given keep their defaults."""
     now, prev = _utc(now), store.get_settings() or {}
     s = {**DEFAULTS, **{k: v for k, v in prev.items() if k in DEFAULTS and k not in ("status",)}, **(overrides or {})}
+    done = store.last_event("peak_choice")
+    s.update(peak_ask=None, peak_snooze=None, peak_done_n=done["n"] if done else 0)
     s.update(status="running", started_at=_iso(now), run_id=int(prev.get("run_id", 0)) + 1, abort_ts=None,
              abort_reason="", last_retune_at=None, force_retune=False, blend=None, choice=None, slots_resolved=0 if not s["slots"] else s["slots_resolved"])
     store.put_settings(s)
@@ -915,6 +920,85 @@ def _base_params(s):
                   side=s.get("side", "long"), borrow_pct=float(s.get("borrow_pct", 0.0)))
 
 
+# ------------------------------------------------- the most coins held at once, and the stake
+PEAK_SNOOZE_HOURS = 24
+
+
+def choose_peak(store, to, now=None):
+    """Set the most coins held at once, or answer the open question. to=None keeps it. Applied on the next run.
+
+    Kept as an event, so a run in progress can't overwrite it.
+    """
+    if to is not None and not 1 <= int(to) <= 1000:
+        raise ValueError("choose between 1 and 1000 coins")
+    q = (store.get_settings() or {}).get("peak_ask")
+    pick = {"id": q["id"] if q else None, "to": None if to is None else int(to)}
+    store.add_event("peak_choice", pick, now)
+    return pick
+
+
+def pending_peak(store, s):
+    """Your latest answer or change, if it has not been applied yet."""
+    e = store.last_event("peak_choice")
+    return e if e and e["n"] > int(s.get("peak_done_n") or 0) else None
+
+
+def _apply_peak(store, s, acct, now, log):
+    """Bring the account's places up to date with your answer. Saves the settings if they change."""
+    if acct is not None and "peak_held" not in acct:      # a run from before peaks were counted: set its places to its peak
+        eq = store.equity(int(s["run_id"]))
+        peak = max(int(eq["open_positions"].max()) if len(eq) else 0, len(acct["open"]))
+        acct["peak_held"], was = peak, acct["slots"]
+        if 1 <= peak < was:
+            set_places(acct, peak)
+            store.add_event("peak_set", {"from": was, "to": peak}, now)
+            log(f"most coins held at once: {was} to {peak}")
+        elif acct.get("blocked") and peak >= was:
+            acct["turned_away"] = {"ts": acct["last_ts"], "coins": [], "want": was + 1}
+        s["slots"] = acct["slots"]
+        store.put_settings(s)
+    e = pending_peak(store, s)
+    if e:
+        to, was = e["payload"]["to"], int(s["slots"] or s["slots_resolved"] or 0)
+        s.update(peak_done_n=e["n"], peak_ask=None,
+                 peak_snooze=_iso(now + pd.Timedelta(hours=PEAK_SNOOZE_HOURS)) if to is None else None)
+        if to is not None and to != was:
+            s["slots"] = to
+            store.add_event("peak_set", {"from": was, "to": to}, now)
+            log(f"most coins held at once: {was} to {to}")
+        store.put_settings(s)
+        if acct is not None:
+            acct["turned_away"] = None
+    slots = int(s["slots"] or s["slots_resolved"] or 0)
+    if acct is not None and slots >= 1:
+        set_places(acct, slots)
+    return slots
+
+
+def _ask_peak(store, s, acct, now):
+    """Every place was full and another coin qualified: ask whether to raise the peak. Nothing changes without an answer."""
+    t, q = acct.get("turned_away"), s.get("peak_ask")
+    if not t or s["status"] != "running" or pending_peak(store, s):
+        return False
+    if q and q["want"] >= t["want"]:
+        return False
+    if not q and s.get("peak_snooze") and pd.Timestamp(t["ts"]) < pd.Timestamp(s["peak_snooze"]):
+        return False
+    slots, want, reserve = acct["slots"], t["want"], acct["reserve"]
+    opts = sorted({min(want, math.ceil(slots * 1.25)), want})       # a modest rise, and room for every coin turned away
+    s["peak_ask"] = {"id": q["id"] if q else _iso(now), "at": t["ts"], "coins": t["coins"], "want": want, "slots": slots,
+                     "options": [{"to": n, "stake": reserve / n} for n in opts]}
+    store.put_settings(s)
+    if q:                                                 # the same question with a higher number: no second alert
+        return True
+    short = s.get("side") == "short"
+    store.add_event("peak_ask", {
+        "id": s["peak_ask"]["id"], "title": ("Shorting: all" if short else "All") + f" {slots} places are full",
+        "body": f"Another coin qualified but there was no room. Raise the peak to {opts[0]}? "
+                f"Each new stake would go from £{reserve / slots:.2f} to £{reserve / opts[0]:.2f}. It stays at {slots} unless you say yes."}, now)
+    return True
+
+
 def update_settings(store, **kv):
     s = store.get_settings()
     s.update({k: v for k, v in kv.items() if k in DEFAULTS})
@@ -1101,8 +1185,8 @@ def step(store, load_close, load_spreads, now=None, force_retune=False, log=prin
             store.put_settings(s)
             log("no answer in time: standing aside")
 
-    slots = int(s["slots"] or s["slots_resolved"] or 0)
     acct = store.get_account()
+    slots = _apply_peak(store, s, acct, now, log)
     sched = build_schedule(store.rules_since(pd.Timestamp((acct and acct["last_ts"]) or s["started_at"])))
     if acct is None and slots >= 1 and any(p is not None for _, p, _ in sched):
         acct = new_account(s["reserve"], slots, s["started_at"])
@@ -1150,6 +1234,8 @@ def step(store, load_close, load_spreads, now=None, force_retune=False, log=prin
         store.add_event("abort", {"reason": acct2["aborted"]["reason"], "equity": acct2["aborted"]["equity"],
                                   "floor": acct2["aborted"]["floor"], "manual": False}, now)
         log(f"ABORT: {acct2['aborted']['reason']}")
+    if _ask_peak(store, s, acct2, now):
+        log(f"every place is full: asking about raising the peak to {s['peak_ask']['want']}")
     out.update(state=s["status"], new_trades=len(trades), equity=points[-1][1] if points else None)
     return out
 

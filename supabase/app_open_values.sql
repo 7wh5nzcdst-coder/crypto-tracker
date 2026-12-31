@@ -13,7 +13,7 @@ as $function$
              - x.borrow / 100 * (1 + floor(greatest(extract(epoch from c.ts - x.since), 0) / 14400))
         else c.close * (1 - x.sp / 2) * (1 - x.fee) / (x.entry * (1 + x.sp / 2) * (1 + x.fee)) end) order by o.n), '[]'::jsonb)
   from jsonb_array_elements(case when jsonb_typeof(a->'open') = 'array' then a->'open' else '[]'::jsonb end) with ordinality o(p, n)
-  cross join lateral (select (a->>'reserve')::float8 / nullif((a->>'slots')::float8, 0) as stake, (p->>'entry_px')::float8 as entry,
+  cross join lateral (select coalesce((p->>'stake')::float8, (a->>'reserve')::float8 / nullif((a->>'slots')::float8, 0)) as stake, (p->>'entry_px')::float8 as entry,
       (p->>'entry_ts')::timestamptz as since, (p->>'sp')::float8 as sp, coalesce((p->>'fee')::float8, 0) as fee,
       coalesce(p->'params'->>'side', 'long') as side, coalesce((p->'params'->>'borrow_pct')::float8, 0) as borrow) x
   left join lateral (select k.close::float8 as close, k.ts from crypto_5m k where k.product = p->>'coin' and k.close is not null
