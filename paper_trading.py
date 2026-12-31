@@ -65,6 +65,11 @@ class Params:
     stop_loss: float = 2.0           # % loss since buying
     exit_after_non_rises: int = 1    # bars in a row that fail to rise
     max_hold: int = 36               # bars (36 x 5 min = 3 hours)
+    # --- or let winners run: profit checkpoints in place of take_profit, exit_after_non_rises and max_hold
+    check_bars: int = 0              # bars to the first check (0 = no checkpoints)
+    check_profit: float = 0.0        # sell at the first check unless the NET gain is at least this %
+    step_bars: int = 0               # then check again every this many bars...
+    step_profit: float = 0.0         # ...and sell unless it gained at least this many more % NET since the last check
     # --- universe
     min_price: float = 0.0           # skip coins priced below this £ now or at the start of the data (0 = off)
     # --- reserve cap (0 = no limit)
@@ -110,6 +115,19 @@ def price_gain(entry, px, side="long"):
 def _stalled(now, before, side="long"):
     """The bar failed to move in the position's favour."""
     return not (now < before if side == "short" else now > before)
+
+
+def check_due(p, bars):
+    """Is there a profit check on this bar? bars = bars since buying."""
+    return p.check_bars > 0 and (bars == p.check_bars or (bars > p.check_bars and p.step_bars > 0
+                                                          and (bars - p.check_bars) % p.step_bars == 0))
+
+
+def failed_check(p, bars, net, last):
+    """Why to sell at a profit check, or None to keep going. last = NET % gain at the check before."""
+    if bars == p.check_bars:
+        return None if net >= p.check_profit else "missed first target"
+    return None if net >= last + p.step_profit else "missed next target"
 
 
 def _long_only(p):
@@ -198,7 +216,7 @@ def find_trades(close, coins, spreads, p):
             c, streak, gain = series[coin]
             s_ = spreads.get(coin, p.default_spread_pct) / 100
             entry = c[e]
-            nonrise, exit_i, reason = 0, None, "open"
+            nonrise, exit_i, reason, last = 0, None, "open", 0.0
             for t in range(e + 1, len(c)):
                 ret = (c[t] / entry - 1) * 100
                 net_ret = ((c[t] * (1 - s_ / 2) * (1 - fee)) / (entry * (1 + s_ / 2) * (1 + fee)) - 1) * 100
@@ -211,6 +229,10 @@ def find_trades(close, coins, spreads, p):
                     exit_i, reason = t, "streak broke"
                 elif p.max_hold and t - e >= p.max_hold:
                     exit_i, reason = t, "max hold"
+                elif check_due(p, t - e):
+                    why, last = failed_check(p, t - e, net_ret, last), net_ret
+                    if why:
+                        exit_i, reason = t, why
                 if exit_i is not None:
                     break
             if exit_i is None:
@@ -485,10 +507,11 @@ SPACE = {
     "min_gain": [0.0, 0.25, 0.5, 1.0, 2.0],
     "max_gain": [2.0, 5.0, 10.0, 100.0],
     "btc_filter": ["any", "rising", "not_rising"],
-    "take_profit": [0.0, 0.5, 1.0, 2.0, 3.0, 5.0],
-    "stop_loss": [0.0, 1.0, 2.0, 3.0, 5.0],
-    "exit_after_non_rises": [0, 1, 2, 3],
-    "max_hold": [6, 12, 24, 36, 72],
+    "stop_loss": [1.0, 2.0, 3.0, 5.0],
+    "check_bars": [3, 6, 12, 24],
+    "check_profit": [0.0, 0.5, 1.0, 2.0],
+    "step_bars": [3, 6, 12, 24],
+    "step_profit": [0.0, 0.25, 0.5, 1.0],
 }
 
 
@@ -498,11 +521,15 @@ SHORT_SPACE = {
     "min_gain": [3.0, 5.0, 7.0, 10.0, 15.0],
     "max_gain": [20.0, 50.0, 1000.0],
     "btc_filter": ["any", "rising", "not_rising"],
-    "take_profit": [0.0, 3.0, 5.0, 10.0],
     "stop_loss": [5.0, 10.0, 15.0, 20.0],
-    "exit_after_non_rises": [0, 3],
-    "max_hold": [12, 24, 36, 72],
+    "check_bars": [6, 12, 24, 36],
+    "check_profit": [0.0, 1.0, 2.0, 3.0],
+    "step_bars": [6, 12, 24, 36],
+    "step_profit": [0.0, 0.5, 1.0, 2.0],
 }
+
+# Searched rules close by the stop loss and the profit checkpoints alone, so the older exits are switched off.
+CHECKS_ONLY = {"take_profit": 0.0, "exit_after_non_rises": 0, "max_hold": 0}
 
 
 def search_space(side="long"):
@@ -563,7 +590,7 @@ def fast_trades(cache, spreads, p):
             if e > n - 1:
                 break
             entry = c[e]
-            nonrise, exit_i, reason = 0, None, "open"
+            nonrise, exit_i, reason, last = 0, None, "open", 0.0
             for t in range(e + 1, n):
                 ret = price_gain(entry, c[t], p.side)
                 net_ret = (position_value(entry, c[t], sp, fee, p.side, p.borrow_pct, t - e) - 1) * 100
@@ -576,6 +603,10 @@ def fast_trades(cache, spreads, p):
                     exit_i, reason = t, "streak broke"
                 elif p.max_hold and t - e >= p.max_hold:
                     exit_i, reason = t, "max hold"
+                elif check_due(p, t - e):
+                    why, last = failed_check(p, t - e, net_ret, last), net_ret
+                    if why:
+                        exit_i, reason = t, why
                 if exit_i is not None:
                     break
             if exit_i is None:
@@ -658,7 +689,7 @@ def optimise(close, spreads, coins, base, split_i, n_random=300, min_trades=30,
         key = tuple(vals[k] for k in keys)
         if key in seen:
             return seen[key]
-        p = Params.from_dict({**base.to_dict(), **vals, "max_reserve": 0.0})
+        p = Params.from_dict({**base.to_dict(), **CHECKS_ONLY, **vals, "max_reserve": 0.0})
         t = fast_trades(cache, spreads, p)
         tr = _arr_stats(t, t["e"] < split_i)
         te = _arr_stats(t, t["e"] >= split_i)
@@ -699,7 +730,7 @@ def optimise(close, spreads, coins, base, split_i, n_random=300, min_trades=30,
     ranked = sorted((r for r in seen.values() if r["score"] is not None), key=lambda r: -r["score"])
 
     def describe(rank, r, need_test):
-        p = Params.from_dict({**base.to_dict(), **r["vals"], "max_reserve": 0.0})
+        p = Params.from_dict({**base.to_dict(), **CHECKS_ONLY, **r["vals"], "max_reserve": 0.0})
         t = fast_trades(cache, spreads, p)
         n_bars = len(close)
         delta = np.zeros(n_bars + 2)
@@ -748,7 +779,7 @@ def _scan_exit(c, e, p, sp=0.0):
     and fee (buy at the ask, sell at the bid); stop loss is measured on the price move.
     """
     _long_only(p)
-    entry, nonrise, n, fee = c[e], 0, len(c), p.fee_pct / 100
+    entry, nonrise, n, fee, last = c[e], 0, len(c), p.fee_pct / 100, 0.0
     for t in range(e + 1, n):
         ret = (c[t] / entry - 1) * 100
         net_ret = ((c[t] * (1 - sp / 2) * (1 - fee)) / (entry * (1 + sp / 2) * (1 + fee)) - 1) * 100
@@ -761,6 +792,10 @@ def _scan_exit(c, e, p, sp=0.0):
             return t, "streak broke"
         if p.max_hold and t - e >= p.max_hold:
             return t, "max hold"
+        if check_due(p, t - e):
+            why, last = failed_check(p, t - e, net_ret, last), net_ret
+            if why:
+                return t, why
     return n - 1, "open"
 
 
@@ -1048,6 +1083,11 @@ def advance_account(acct, close, spreads, schedule, floor_pct=0.0, basis="start"
                 why = "streak broke"
             elif q["max_hold"] and pos["held"] >= q["max_hold"]:
                 why = "max hold"
+            else:
+                rule = Params.from_dict(q)
+                if check_due(rule, pos["held"]):
+                    net = (mark(pos, t) - 1) * 100
+                    why, pos["check_net"] = failed_check(rule, pos["held"], net, pos.get("check_net", 0.0)), net
             if t >= asked.get((pos["coin"], pos["entry_ts"]), n):
                 why = "manual close"
             if why:

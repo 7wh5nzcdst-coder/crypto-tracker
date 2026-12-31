@@ -31,7 +31,7 @@ import numpy as np
 import pandas as pd
 
 from paper_trading import (
-    BTC_PAIRS, SPACE, Params, advance_account, apply_follow, gbp_factor, new_account, optimise, pick_universe,
+    BTC_PAIRS, CHECKS_ONLY, SPACE, Params, advance_account, apply_follow, gbp_factor, new_account, optimise, pick_universe,
     score_params, set_places,
 )
 
@@ -93,7 +93,7 @@ SHORT_DEFAULTS = {
 
 # ------------------------------------------------------------- weighting of recommendations
 _BLEND_NUM = [k for k in SPACE if k != "btc_filter"]
-_BLEND_INT = ("min_streak", "exit_after_non_rises", "max_hold")
+_BLEND_INT = ("min_streak", "check_bars", "step_bars")
 
 
 def blend_span_text(max_n, retune_every_hours):
@@ -132,7 +132,8 @@ def blend_params(state):
     """The blend as usable thresholds: whole numbers where a count is needed, Bitcoin setting = heaviest vote."""
     v = state["vals"]
     out = {k: (int(round(v[k])) if k in _BLEND_INT else round(float(v[k]), 4)) for k in _BLEND_NUM}
-    out["min_streak"], out["max_hold"] = max(1, out["min_streak"]), max(1, out["max_hold"])
+    for k in _BLEND_INT:
+        out[k] = max(1, out[k])
     out["btc_filter"] = max(SPACE["btc_filter"], key=lambda c: state["votes"][c])   # a tie goes to the earlier option ("any" first)
     return out
 
@@ -814,17 +815,34 @@ def failed_checks(row, need):
     return out
 
 
+def span(bars):
+    m = int(bars) * 5
+    return f"{m} min" if m < 60 else f"{m / 60:.3g} hour{'s' if m != 60 else ''}"
+
+
+def check_text(v, side="long"):
+    """The profit checkpoints in words, or "" if the rules don't use them."""
+    if not v.get("check_bars"):
+        return ""
+    out = f"after {span(v['check_bars'])} unless it is up at least {v['check_profit']:g}% after costs"
+    if v.get("step_bars"):
+        out += f", then every {span(v['step_bars'])} unless it gained at least another {v['step_profit']:g}%"
+    return out
+
+
 def rule_text(v, side="long"):
     """A set of thresholds in one short line."""
-    n, hold = int(v["min_streak"]), int(v["max_hold"]) * 5
+    n = int(v["min_streak"])
     gain = f"{v['min_gain']:g}% or more" if v["max_gain"] >= 100 else f"{v['min_gain']:g}% to {v['max_gain']:g}%"
-    out = [f"{v['take_profit']:g}% profit" if v["take_profit"] else "",
+    out = [f"{v['take_profit']:g}% profit" if v.get("take_profit") else "",
            f"{v['stop_loss']:g}% {'rise' if side == 'short' else 'fall'}" if v["stop_loss"] else "",
-           f"{int(v['exit_after_non_rises']) * 5} min without a {'fall' if side == 'short' else 'rise'}" if v["exit_after_non_rises"] else "",
-           (f"{hold / 60:.3g} hour{'s' if hold != 60 else ''}" if hold >= 60 else f"{hold} min") if hold else ""]
+           f"{int(v['exit_after_non_rises']) * 5} min without a {'fall' if side == 'short' else 'rise'}" if v.get("exit_after_non_rises") else "",
+           span(v["max_hold"]) if v.get("max_hold") else ""]
+    checks = check_text(v, side)
     btc = {"rising": ", with Bitcoin rising", "not_rising": ", with Bitcoin not rising"}.get(v["btc_filter"], "")
     return (f"{'short' if side == 'short' else 'buy'} after {n} rise{'s' if n != 1 else ''} in a row adding {gain}{btc}; "
-            f"{'buy back' if side == 'short' else 'sell'} at " + " or ".join(x for x in out if x))
+            f"{'buy back' if side == 'short' else 'sell'} at " + " or ".join(x for x in out if x)
+            + (f"; or {checks}" if checks and any(out) else checks))
 
 
 def _ask(store, s, found, near, checks, now, in_force):
@@ -928,7 +946,7 @@ def _apply_pick(store, s, pick, now):
         if not s.get("strict_checks"):
             s["strict_checks"] = {k: s[k] for k in CHECKS}
         s.update(**opt["checks"])
-        s["blend"] = blend_update(None, opt["vals"]) if s.get("blend_on", True) else None     # the weighting starts again from these
+        s["blend"] = blend_update(None, opt["vals"]) if s.get("blend_on", True) and set(SPACE) <= set(opt["vals"]) else None     # the weighting starts again from these
         params = Params.from_dict({**_base_params(s).to_dict(), **opt["vals"], "max_reserve": 0.0})
         _set_params(store, now, params, s["universe"], "relaxed", relaxed=key, peak_coins=opt["row"]["peak_coins"])
         if not s["slots"] and not s["slots_resolved"]:
@@ -940,7 +958,7 @@ def _apply_pick(store, s, pick, now):
 
 
 def _base_params(s):
-    return Params(entry_delay=int(s["entry_delay"]), fee_pct=float(s["fee_pct"]), default_spread_pct=float(s["default_spread_pct"]),
+    return Params(**CHECKS_ONLY, entry_delay=int(s["entry_delay"]), fee_pct=float(s["fee_pct"]), default_spread_pct=float(s["default_spread_pct"]),
                   side=s.get("side", "long"), borrow_pct=float(s.get("borrow_pct", 0.0)))
 
 
@@ -1043,8 +1061,8 @@ def _retune(store, s, close, spreads, now, suggest_only=False):
         return "no_coins_to_follow"
     split_i = int(len(close) * s["train_share"] / 100)
     slots = int(s["slots"] or s["slots_resolved"] or 0)
-    if s.get("objective") != "return":            # recommendations ranked the old way (by win rate) don't carry over
-        s["blend"], s["objective"] = None, "return"
+    if s.get("objective") != "checkpoints":       # recommendations with the older closing rules don't carry over
+        s["blend"], s["objective"] = None, "checkpoints"
     base = _base_params(s)
     ask = not suggest_only and bool(s.get("ask_first", True))
     checks = relaxations(s) if ask else {}

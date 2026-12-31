@@ -702,7 +702,7 @@ with tab4:
     spreads = dict(zip(sp["product"], sp["avg_spread_pct"]))
     st.caption(
         f"Virtual trading only: no real orders are placed. £{STAKE:.0f} is invested in every coin "
-        "that meets your entry criteria and held until your first exit threshold is hit. "
+        "that meets your entry criteria and held until one of your closing rules is met. "
         "Costs: you buy at the ask and sell at the bid, so each round trip loses roughly "
         "one average spread for that coin. View 3 finds and re-tunes the thresholds by itself on a virtual reserve as new data arrives. View 1 shows the thresholds it is using now, exactly as it holds them, and predicts how they would perform. View 2 follows a recommendation live. The Shorting tab is a separate copy that bets on falls."
     )
@@ -744,15 +744,18 @@ with tab4:
                 "": "In use",
                 "streak ≥ (bars)": P.min_streak, "gain from %": P.min_gain, "gain to %": P.max_gain, "Bitcoin": P.btc_filter,
                 "take profit % (net)": P.take_profit, "stop loss %": P.stop_loss, "non-rise bars": P.exit_after_non_rises,
-                "max hold (bars)": P.max_hold, "wait (bars)": P.entry_delay, "min coin price £": P.min_price,
+                "max hold (bars)": P.max_hold, "first check (bars)": P.check_bars, "profit by then %": P.check_profit,
+                "then every (bars)": P.step_bars, "extra profit each time %": P.step_profit, "wait (bars)": P.entry_delay, "min coin price £": P.min_price,
                 "fee % per side": P.fee_pct, "assumed spread %": P.default_spread_pct,
             }])
             raw = pay.get("raw_recommendation")
             if raw:
                 tbl = pd.concat([tbl, pd.DataFrame([{
                     "": "Latest raw search result", "streak ≥ (bars)": raw["min_streak"], "gain from %": raw["min_gain"],
-                    "gain to %": raw["max_gain"], "Bitcoin": raw["btc_filter"], "take profit % (net)": raw["take_profit"],
-                    "stop loss %": raw["stop_loss"], "non-rise bars": raw["exit_after_non_rises"], "max hold (bars)": raw["max_hold"]}])],
+                    "gain to %": raw["max_gain"], "Bitcoin": raw["btc_filter"], "take profit % (net)": raw.get("take_profit", 0),
+                    "stop loss %": raw["stop_loss"], "non-rise bars": raw.get("exit_after_non_rises", 0), "max hold (bars)": raw.get("max_hold", 0),
+                    "first check (bars)": raw.get("check_bars", 0), "profit by then %": raw.get("check_profit", 0),
+                    "then every (bars)": raw.get("step_bars", 0), "extra profit each time %": raw.get("step_profit", 0)}])],
                     ignore_index=True)
             st.dataframe(tbl, use_container_width=True, hide_index=True)
             m = st.columns(4)
@@ -1222,8 +1225,9 @@ def _recommender_view(prefix, short=False):
                     st.write(
                         f"Source: **{pay.get('source')}** (set {_uk(set_at):%d %b %H:%M}). {'Short' if short else 'Buy'} when a coin has risen at least "
                         f"{p_['min_streak']} bars in a row, gaining {p_['min_gain']:g}% to {p_['max_gain']:g}%, Bitcoin: {p_['btc_filter']}. "
+                        + (f"{'Buy back' if short else 'Sell'} at any time on a {p_['stop_loss']:g}% loss, or {auto.check_text(p_)}." if p_.get("check_bars") else
                         f"{'Buy back' if short else 'Sell'} at the first of: take profit {p_['take_profit']:g}% net of costs, stop loss {p_['stop_loss']:g}%, "
-                        f"{p_['exit_after_non_rises']} non-{'falling' if short else 'rising'} bar(s), or {p_['max_hold']} bars (0 = off)."
+                        f"{p_['exit_after_non_rises']} non-{'falling' if short else 'rising'} bar(s), or {p_['max_hold']} bars (0 = off).")
                     )
                 _fm = s.get("follow_mode", "all"); _fc = s.get("follow_coins", [])
                 st.caption("Following: " + ("all coins that pass the filters" if _fm == "all" else
@@ -1261,14 +1265,25 @@ def _recommender_view(prefix, short=False):
                 m_max = q1.number_input("...and no more than (%)", 0.0, 1000.0, float(mp.get("max_gain", 5.0)), 0.5, key=f"{prefix}_m_max")
                 m_btc = q2.selectbox("Bitcoin over the same period", ["any", "rising", "not_rising"],
                                      index=["any", "rising", "not_rising"].index(mp.get("btc_filter", "any")), key=f"{prefix}_m_btc")
-                m_tp = q2.number_input("Take profit (% net of spread and fees, 0 = off)", 0.0, 100.0, float(mp.get("take_profit", 3.0)), 0.5, key=f"{prefix}_m_tp")
-                m_sl = q2.number_input("Stop loss (% rise since shorting)" if short else "Stop loss (%, 0 = off)", 0.5 if short else 0.0, 100.0, float(mp.get("stop_loss", 2.0)), 0.5, key=f"{prefix}_m_sl")
-                m_nr = q3.number_input("Non-falling bars in a row (0 = off)" if short else "Non-rising bars in a row (0 = off)", 0, 12, int(mp.get("exit_after_non_rises", 1)), key=f"{prefix}_m_nr")
-                m_hold = q3.number_input("Maximum hold (bars, 0 = off)", 0, 600, int(mp.get("max_hold", 36)), key=f"{prefix}_m_hold")
+                m_kind = st.radio("How trades close", ["checks", "fixed"], index=0 if not mp or mp.get("check_bars") else 1, horizontal=True, key=f"{prefix}_m_kind",
+                                  format_func={"checks": "Stop loss and profit checks (lets winners run)", "fixed": "Fixed target and time limit"}.get)
+                checks_on = m_kind == "checks"
+                if checks_on:
+                    k1, k2 = st.columns(2)
+                    m_a = k1.number_input("First check after (minutes)", 5, 2880, int(mp.get("check_bars") or (36 if short else 12)) * BAR_MIN, 5, key=f"{prefix}_m_a")
+                    m_y = k1.number_input("Close then unless profit after costs is at least (%)", 0.0, 100.0, float(mp["check_profit"] if mp.get("check_bars") else 1.0), 0.25, key=f"{prefix}_m_y")
+                    m_c = k2.number_input("Then check again every (minutes)", 5, 2880, int(mp.get("step_bars") or (24 if short else 12)) * BAR_MIN, 5, key=f"{prefix}_m_c")
+                    m_b = k2.number_input("Close then unless it gained at least another (%)", 0.0, 100.0, float(mp["step_profit"] if mp.get("check_bars") else 0.5), 0.25, key=f"{prefix}_m_b")
+                m_tp = 0.0 if checks_on else q2.number_input("Take profit (% net of spread and fees, 0 = off)", 0.0, 100.0, float(mp.get("take_profit", 3.0)), 0.5, key=f"{prefix}_m_tp")
+                m_sl = q2.number_input("Stop loss (% rise since shorting)" if short else "Stop loss (%)" if checks_on else "Stop loss (%, 0 = off)", 0.5 if short or checks_on else 0.0, 100.0, float(mp.get("stop_loss", 2.0)), 0.5, key=f"{prefix}_m_sl")
+                m_nr = 0 if checks_on else q3.number_input("Non-falling bars in a row (0 = off)" if short else "Non-rising bars in a row (0 = off)", 0, 12, int(mp.get("exit_after_non_rises", 1)), key=f"{prefix}_m_nr")
+                m_hold = 0 if checks_on else q3.number_input("Maximum hold (bars, 0 = off)", 0, 600, int(mp.get("max_hold", 36)), key=f"{prefix}_m_hold")
                 if st.button("Lock these thresholds", key=f"{prefix}_lock"):
                     auto.set_manual(store, Params(
                         min_streak=int(m_streak), min_gain=float(m_min), max_gain=float(m_max), btc_filter=m_btc,
                         take_profit=float(m_tp), stop_loss=float(m_sl), exit_after_non_rises=int(m_nr), max_hold=int(m_hold),
+                        check_bars=int(round(m_a / BAR_MIN)) if checks_on else 0, check_profit=float(m_y) if checks_on else 0.0,
+                        step_bars=int(round(m_c / BAR_MIN)) if checks_on else 0, step_profit=float(m_b) if checks_on else 0.0,
                         entry_delay=int(s["entry_delay"]), fee_pct=float(s["fee_pct"]), default_spread_pct=float(s["default_spread_pct"]),
                     ))
                     st.rerun()
