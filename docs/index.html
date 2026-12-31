@@ -56,7 +56,7 @@ button.line{background:none;color:var(--down);border:1px solid var(--line)}butto
   <section id="peakAsk"><h2>Raise the peak?</h2><div id="peakAskText"></div><div id="peakAskRows"></div><div id="peakAskHow" class="mute"></div></section>
   <section><h2>Coins held at once</h2><div id="peakRows" class="mute"></div></section>
   <section><h2>Current rules</h2><div id="ruleInfo" class="mute"></div><div id="ruleTimes"></div><div id="searchNote" class="mute"></div><div id="buyRules"></div><div id="sellRules"></div><div id="ruleNote" class="mute"></div></section>
-  <section><h2>Open positions</h2><div id="open" class="mute">None</div></section>
+  <section><h2>Open positions</h2><div id="openSum"></div><div id="openNote" class="mute"></div><div id="open" class="mute">None</div></section>
   <section><h2>Closed trades</h2><div id="totals" class="mute"></div><div id="trades" class="mute">None yet</div><button id="allOpen" class="line plain" hidden></button></section>
   <section><h2>Events</h2><div id="events" class="mute">None yet</div></section>
   <section class="past" hidden><h2>Buying</h2><div id="runsLong" class="mute">Loading…</div></section>
@@ -363,6 +363,14 @@ function drawCurve(el, values, times) {
 }
 const closedRows = (trades, isShort) => trades.map(t => [t.coin, `${Number(t.net_pct).toFixed(2)}% · ${signed(t.pnl_gbp)}`, t.pnl_gbp < 0 ? "down" : "up",
   `Closed ${when(t.exit_ts)}`, {short:isShort, coin:t.coin, at:t.exit_ts, done:t}]);
+function showOpenSum(open) {                       // what all open positions would make or lose, after costs, if they closed at the latest prices
+  const known = open.filter(p => p.stake && p.value != null), put = known.reduce((a, p) => a + p.stake, 0), now = known.reduce((a, p) => a + p.value, 0);
+  const gain = now - put, up = known.filter(p => p.value > p.stake).length, missing = open.length - known.length;
+  rows($("openSum"), known.length ? [["Profit or loss if all closed now", `${signed(gain)} (${change(gain / put * 100)})`, gain < 0 ? "down" : "up"],
+    ["Started at", money(put)], ["Worth now", money(now)], ["In profit", `${up} of ${known.length}`]] : [], "");
+  $("openNote").textContent = known.length ? "After costs, at the latest saved prices." + (missing ? ` Leaves out ${missing} with no recent price.` : "") : "";
+  $("openNote").style.marginBottom = known.length ? "8px" : "";
+}
 const LATEST = 10;                                // closed trades on the page; the rest are in the pop-up
 function showTrades(s, isShort) {
   const got = s.trades, n = s.totals ? s.totals.trades : got.length, some = n > got.length;
@@ -447,6 +455,7 @@ async function load() {
         {short:wanted, coin:p.coin, at:p.entry_ts, now:p, net, canClose:!["stopped", "aborted"].includes(s.status),
          closing:(s.closing || []).some(c => c.coin === p.coin && c.entry_ts === p.entry_ts)}];
     });
+    showOpenSum(s.open);
     rows($("open"), openItems, "None"); refreshTrade(openItems.map(x => x[4]));
     showTrades(s, wanted);
     rows($("events"), s.events.map(e => [NAMES[e.kind] || e.kind, when(e.ts)]), "None yet");
