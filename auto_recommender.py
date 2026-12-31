@@ -838,6 +838,7 @@ def rule_text(v, side="long"):
     out = [f"{v['take_profit']:g}% profit" if v.get("take_profit") else "",
            f"{v['stop_loss']:g}% {'rise' if side == 'short' else 'fall'}" if v["stop_loss"] else "",
            f"{int(v['exit_after_non_rises']) * 5} min without a {'fall' if side == 'short' else 'rise'}" if v.get("exit_after_non_rises") else "",
+           f"any time after {span(v['count_from'])} once under {v['count_share']:g}% of its price moves were {'falls' if side == 'short' else 'rises'}" if v.get("count_from") else "",
            span(v["max_hold"]) if v.get("max_hold") else ""]
     checks = check_text(v, side)
     rise = f"a rise of {gain} within {span(v['rise_bars'])}" if v.get("rise_bars") else f"{n} rise{'s' if n != 1 else ''} in a row adding {gain}"

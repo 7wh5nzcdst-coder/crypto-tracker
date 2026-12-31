@@ -654,7 +654,7 @@ with tab4:
                 "": "In use",
                 "streak ≥ (bars)": None if P.rise_bars else P.min_streak, "rise within (bars)": P.rise_bars, "gain from %": P.min_gain, "gain to %": P.max_gain,
                 "take profit % (net)": P.take_profit, "stop loss %": P.stop_loss, "non-rise bars": P.exit_after_non_rises,
-                "max hold (bars)": P.max_hold, "first check (bars)": P.check_bars, "profit by then %": P.check_profit,
+                "max hold (bars)": P.max_hold, "count moves from (bars)": P.count_from, "moves its way at least %": P.count_share if P.count_from else None, "first check (bars)": P.check_bars, "profit by then %": P.check_profit,
                 "then every (bars)": P.step_bars, "extra profit each time %": P.step_profit, "wait (bars)": P.entry_delay, "min coin price £": P.min_price,
                 "fee % per side": P.fee_pct, "assumed spread %": P.default_spread_pct,
             }])
@@ -1139,6 +1139,7 @@ def _recommender_view(prefix, short=False):
                         + ". "
                         + (f"{'Buy back' if short else 'Sell'} at any time on a {p_['stop_loss']:g}% loss, or {auto.check_text(p_)}." if p_.get("check_bars") else
                         f"{'Buy back' if short else 'Sell'} at the first of: take profit {p_['take_profit']:g}% net of costs, stop loss {p_['stop_loss']:g}%, "
+                        + (f"under {p_['count_share']:g}% of its price moves since opening being {'falls' if short else 'rises'} (counted from {auto.span(p_['count_from'])}), " if p_.get("count_from") else "") +
                         f"{p_['exit_after_non_rises']} non-{'falling' if short else 'rising'} bar(s), or {p_['max_hold']} bars (0 = off).")
                     )
                 _fm = s.get("follow_mode", "all"); _fc = s.get("follow_coins", [])
@@ -1180,18 +1181,25 @@ def _recommender_view(prefix, short=False):
                 m_streak = 1 if windowed else q1.number_input("Rising streak of at least (bars)", 1, 30, int(mp.get("min_streak", 4)), key=f"{prefix}_m_streak")
                 m_min = q1.number_input("Rise of at least (%)" if windowed else "Streak gain so far at least (%)", 0.0, 100.0, float(mp.get("min_gain", 0.5)), 0.1, key=f"{prefix}_m_min")
                 m_max = q1.number_input("...and no more than (%)", 0.0, 1000.0, float(mp.get("max_gain", 5.0)), 0.5, key=f"{prefix}_m_max")
-                m_kind = st.radio("How trades close", ["checks", "fixed"], index=0 if not mp or mp.get("check_bars") else 1, horizontal=True, key=f"{prefix}_m_kind",
-                                  format_func={"checks": "Stop loss and profit checks (lets winners run)", "fixed": "Fixed target and time limit"}.get)
-                checks_on = m_kind == "checks"
+                m_kind = st.radio("How trades close", ["checks", "fixed"] + (["count"] if short else []),
+                                  index=0 if not mp or mp.get("check_bars") else 2 if short and mp.get("count_from") else 1, horizontal=True, key=f"{prefix}_m_kind",
+                                  format_func={"checks": "Stop loss and profit checks (lets winners run)", "fixed": "Fixed target and time limit", "count": "Count of falls against rises"}.get)
+                checks_on, count_on = m_kind == "checks", m_kind == "count"
+                if count_on:
+                    st.caption("Counts each 5-minute price move since opening, whatever its size, and leaves out prices that didn't change. "
+                               "It keeps the short open while enough of the moves are falls. The stop loss and maximum hold still apply.")
+                    n1, n2 = st.columns(2)
+                    m_cf = n1.number_input("Start judging after (minutes)", 5, 2880, int(mp.get("count_from") or 36) * BAR_MIN, 5, key=f"{prefix}_m_cf")
+                    m_cs = n2.number_input("Close once falls are under this share of the moves (%)", 1.0, 99.0, float(mp.get("count_share", 50.0)), 5.0, key=f"{prefix}_m_cs")
                 if checks_on:
                     k1, k2 = st.columns(2)
                     m_a = k1.number_input("First check after (minutes)", 5, 2880, int(mp.get("check_bars") or (36 if short else 12)) * BAR_MIN, 5, key=f"{prefix}_m_a")
                     m_y = k1.number_input("Close then unless profit after costs is at least (%)", 0.0, 100.0, float(mp["check_profit"] if mp.get("check_bars") else 1.0), 0.25, key=f"{prefix}_m_y")
                     m_c = k2.number_input("Then check again every (minutes)", 5, 2880, int(mp.get("step_bars") or (24 if short else 12)) * BAR_MIN, 5, key=f"{prefix}_m_c")
                     m_b = k2.number_input("Close then unless it gained at least another (%)", 0.0, 100.0, float(mp["step_profit"] if mp.get("check_bars") else 0.5), 0.25, key=f"{prefix}_m_b")
-                m_tp = 0.0 if checks_on else q2.number_input("Take profit (% net of spread and fees, 0 = off)", 0.0, 100.0, float(mp.get("take_profit", 3.0)), 0.5, key=f"{prefix}_m_tp")
+                m_tp = 0.0 if checks_on or count_on else q2.number_input("Take profit (% net of spread and fees, 0 = off)", 0.0, 100.0, float(mp.get("take_profit", 3.0)), 0.5, key=f"{prefix}_m_tp")
                 m_sl = q2.number_input("Stop loss (% rise since shorting)" if short else "Stop loss (%)" if checks_on else "Stop loss (%, 0 = off)", 0.5 if short or checks_on else 0.0, 100.0, float(mp.get("stop_loss", 2.0)), 0.5, key=f"{prefix}_m_sl")
-                m_nr = 0 if checks_on else q3.number_input("Non-falling bars in a row (0 = off)" if short else "Non-rising bars in a row (0 = off)", 0, 12, int(mp.get("exit_after_non_rises", 1)), key=f"{prefix}_m_nr")
+                m_nr = 0 if checks_on or count_on else q3.number_input("Non-falling bars in a row (0 = off)" if short else "Non-rising bars in a row (0 = off)", 0, 12, int(mp.get("exit_after_non_rises", 1)), key=f"{prefix}_m_nr")
                 m_hold = 0 if checks_on else q3.number_input("Maximum hold (bars, 0 = off)", 0, 600, int(mp.get("max_hold", 36)), key=f"{prefix}_m_hold")
                 if st.button("Lock these thresholds", key=f"{prefix}_lock"):
                     auto.set_manual(store, Params(
@@ -1199,6 +1207,7 @@ def _recommender_view(prefix, short=False):
                         take_profit=float(m_tp), stop_loss=float(m_sl), exit_after_non_rises=int(m_nr), max_hold=int(m_hold),
                         check_bars=int(round(m_a / BAR_MIN)) if checks_on else 0, check_profit=float(m_y) if checks_on else 0.0,
                         step_bars=int(round(m_c / BAR_MIN)) if checks_on else 0, step_profit=float(m_b) if checks_on else 0.0,
+                        count_from=int(round(m_cf / BAR_MIN)) if count_on else 0, count_share=float(m_cs) if count_on else 50.0,
                         entry_delay=int(s["entry_delay"]), fee_pct=float(s["fee_pct"]), default_spread_pct=float(s["default_spread_pct"]),
                     ))
                     st.rerun()

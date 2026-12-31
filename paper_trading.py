@@ -71,6 +71,10 @@ class Params:
     check_profit: float = 0.0        # sell at the first check unless the NET gain is at least this %
     step_bars: int = 0               # then check again every this many bars...
     step_profit: float = 0.0         # ...and sell unless it gained at least this many more % NET since the last check
+    # --- or by counting moves: after count_from bars, close as soon as fewer than count_share % of the price moves since
+    #     opening went the position's way. Only their direction counts, not their size; unchanged bars are ignored
+    count_from: int = 0              # 0 = off
+    count_share: float = 50.0
     # --- universe
     min_price: float = 0.0           # skip coins priced below this £ now or at the start of the data (0 = off)
     # --- reserve cap (0 = no limit)
@@ -131,11 +135,23 @@ def failed_check(p, bars, net, last):
     return None if net >= last + p.step_profit else "missed next target"
 
 
+def count_move(tally, now, before, side="long"):
+    """Add one bar to tally = [moves the position's way, moves against it]."""
+    if now != before and now == now and before == before:
+        tally[0 if (now < before) == (side == "short") else 1] += 1
+
+
+def count_failed(p, bars, tally):
+    """Most of the moves since opening went against the position."""
+    n = tally[0] + tally[1]
+    return p.count_from > 0 and bars >= p.count_from and n > 0 and tally[0] * 100 < p.count_share * n - 1e-9
+
+
 def _long_only(p):
     if p.side != "long":
         raise ValueError("this replay only supports buying; shorts run through fast_trades and advance_account")
-    if p.rise_bars:
-        raise ValueError("this replay only supports unbroken runs of rises")
+    if p.rise_bars or p.count_from:
+        raise ValueError("this replay doesn't support a rise within a set time or counting moves")
 
 
 def pick_universe(close, low, high, max_flat, min_price=0.0):
@@ -596,8 +612,9 @@ def fast_trades(cache, spreads, p):
             if e > n - 1:
                 break
             entry = c[e]
-            nonrise, exit_i, reason, last = 0, None, "open", 0.0
+            nonrise, exit_i, reason, last, tally = 0, None, "open", 0.0, [0, 0]
             for t in range(e + 1, n):
+                count_move(tally, c[t], c[t - 1], p.side)
                 ret = price_gain(entry, c[t], p.side)
                 net_ret = (position_value(entry, c[t], sp, fee, p.side, p.borrow_pct, t - e) - 1) * 100
                 nonrise = nonrise + 1 if _stalled(c[t], c[t - 1], p.side) else 0
@@ -607,6 +624,8 @@ def fast_trades(cache, spreads, p):
                     exit_i, reason = t, "take profit"
                 elif p.exit_after_non_rises and nonrise >= p.exit_after_non_rises:
                     exit_i, reason = t, "streak broke"
+                elif count_failed(p, t - e, tally):
+                    exit_i, reason = t, "count turned"
                 elif p.max_hold and t - e >= p.max_hold:
                     exit_i, reason = t, "max hold"
                 elif check_due(p, t - e):
@@ -1072,6 +1091,8 @@ def advance_account(acct, close, spreads, schedule, floor_pct=0.0, basis="start"
             q, why = pos["params"], None
             side = q.get("side", "long")
             pos["nonrise"] = pos["nonrise"] + 1 if _stalled(c[t], c[t - 1], side) else 0
+            count_move(pos.setdefault("tally", [0, 0]), c[t], c[t - 1], side)
+            rule = Params.from_dict(q)
             ret = price_gain(pos["entry_px"], c[t], side)
             if q["stop_loss"] and ret <= -q["stop_loss"]:
                 why = "stop loss"
@@ -1079,13 +1100,13 @@ def advance_account(acct, close, spreads, schedule, floor_pct=0.0, basis="start"
                 why = "take profit"
             elif q["exit_after_non_rises"] and pos["nonrise"] >= q["exit_after_non_rises"]:
                 why = "streak broke"
+            elif count_failed(rule, pos["held"], pos["tally"]):
+                why = "count turned"
             elif q["max_hold"] and pos["held"] >= q["max_hold"]:
                 why = "max hold"
-            else:
-                rule = Params.from_dict(q)
-                if check_due(rule, pos["held"]):
-                    net = (mark(pos, t) - 1) * 100
-                    why, pos["check_net"] = failed_check(rule, pos["held"], net, pos.get("check_net", 0.0)), net
+            elif check_due(rule, pos["held"]):
+                net = (mark(pos, t) - 1) * 100
+                why, pos["check_net"] = failed_check(rule, pos["held"], net, pos.get("check_net", 0.0)), net
             if t >= asked.get((pos["coin"], pos["entry_ts"]), n):
                 why = "manual close"
             if why:

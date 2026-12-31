@@ -239,6 +239,7 @@ let short = view === "short";                     // which recommender the figur
 const NAMES = {abort:"Abort: closed everything", buy_stop:"New trades stopped", start:"Started", stop:"Stopped", pause:"Paused", resume:"Resumed", resume_buying:"New trades resumed", data_gap:"Data gap"};
 const WHY = {"stop loss":["Stop loss: the price fell too far", "Stop loss: the price rose too far"], "take profit":["Reached its profit target", "Reached its profit target"],
   "streak broke":["The price stopped rising", "The price stopped falling"], "max hold":["Held for the longest time allowed", "Held for the longest time allowed"],
+  "count turned":["Too many of its price moves had been falls", "Too many of its price moves had been rises"],
   "missed first target":["Hadn't made enough profit by its first check", "Hadn't made enough profit by its first check"],
   "missed next target":["Profit had stopped growing fast enough", "Profit had stopped growing fast enough"],
   "manual close":["You closed it by hand", "You closed it by hand"],
@@ -280,6 +281,7 @@ function ruleLists(p, isShort) {                   // the opening and closing ru
   if (p.take_profit) sell.push(["Profit after costs reaches", pct(p.take_profit)]);
   if (p.stop_loss) sell.push([isShort ? "Price rises by another" : "Price falls by", pct(p.stop_loss)]);
   if (p.exit_after_non_rises) sell.push([isShort ? "No fall for" : "No rise for", mins(p.exit_after_non_rises)]);
+  if (p.count_from) sell.push([`${isShort ? "Falls" : "Rises"} among its price moves, after ${mins(p.count_from)}`, `Under ${pct(p.count_share)}`]);
   if (p.max_hold) sell.push(["Held for", mins(p.max_hold)]);
   if (p.check_bars) sell.push([`Profit after ${mins(p.check_bars)}, after costs`, `Under ${pct(p.check_profit)}`]);
   if (p.check_bars && p.step_bars) sell.push([`Extra profit in each ${mins(p.step_bars)} after that`, `Under ${pct(p.step_profit)}`]);
@@ -297,8 +299,8 @@ function showRules(s) {
   const [buy, sell] = ruleLists(p, short);
   ruleGroup($("buyRules"), short ? "Shorts when" : "Buys when", buy);
   ruleGroup($("sellRules"), short ? "Buys back at whichever comes first" : "Sells at whichever comes first", sell);
-  const keys = ["take_profit", "stop_loss", "exit_after_non_rises", "max_hold", "check_bars", "check_profit", "step_bars", "step_profit"];
-  const old = s.open.filter(o => o.params && keys.some(k => (o.params[k] || 0) !== (p[k] || 0))).length, notes = [];
+  const keys = ["take_profit", "stop_loss", "exit_after_non_rises", "count_from", "count_share", "max_hold", "check_bars", "check_profit", "step_bars", "step_profit"];
+  const old = s.open.filter(o => o.params && keys.some(k => k !== "count_share" && (o.params[k] || 0) !== (p[k] || 0) || k === "count_share" && p.count_from && o.params.count_from && o.params[k] !== p[k])).length, notes = [];
   if (s.status === "buying_stopped") notes.push(short ? "Shorting is stopped, so only the buy-back rules apply." : "Buying is stopped, so only the selling rules apply.");
   if (old) notes.push(`${old} open position${old === 1 ? "" : "s"} will ${short ? "be bought back" : "sell"} under earlier rules.`);
   $("ruleNote").textContent = notes.join(" ");
