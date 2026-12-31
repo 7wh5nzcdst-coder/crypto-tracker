@@ -188,7 +188,10 @@ def with_defaults(s):
     """Saved settings, plus the default of any setting added since they were saved."""
     if s is None:
         return None
-    return {**json.loads(json.dumps(SHORT_DEFAULTS if s.get("side") == "short" else DEFAULTS)), **s}
+    s = {**json.loads(json.dumps(SHORT_DEFAULTS if s.get("side") == "short" else DEFAULTS)), **s}
+    if s["blend"] and not set(_BLEND_NUM) <= set(s["blend"]["vals"]):
+        s["blend"] = None                       # a weighting of the older kind of rules can't be shown or added to
+    return s
 
 
 class MemoryAutoStore:
