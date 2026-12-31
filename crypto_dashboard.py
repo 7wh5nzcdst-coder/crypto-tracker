@@ -931,12 +931,12 @@ def _auto_form(prefix, d, fresh, short=False):
         "If no recommendation holds up", list(NO_EDGE), index=list(NO_EDGE).index(d["no_edge_action"]),
         format_func=NO_EDGE.get, key=f"{prefix}_noedge")
     out["ask_first"] = c3.checkbox(
-        "Ask me before standing aside", bool(d.get("ask_first", True)), key=f"{prefix}_ask",
+        "Alert me when no rules pass", bool(d.get("ask_first", True)), key=f"{prefix}_ask",
         help="When no rules pass the safety checks, you get a phone alert with the most promising ones and the checks they failed. "
-             "The current rules carry on while it waits. With no answer it stands aside.")
+             "With no answer it does what you chose above: keeps the current rules, or stands aside after the hours below.")
     out["choice_wait_hours"] = c3.number_input(
         "Hours to wait for my answer", 0.25, 48.0, float(d.get("choice_wait_hours", 1.0)), 0.25, key=f"{prefix}_askwait",
-        disabled=not out["ask_first"])
+        disabled=not out["ask_first"] or out["no_edge_action"] == "keep")
     with st.expander("Search safeguards and costs"):
         e1, e2, e3 = st.columns(3)
         out["min_trades"] = int(e1.number_input("Minimum trades in the tuning period", 10, 5000, int(d["min_trades"]), 10, key=f"{prefix}_mint"))
@@ -996,7 +996,11 @@ def _choice_view(prefix, store, s, short):
                 k = pick["payload"]["key"]
                 st.success({"keep": "You chose to keep the current rules until the next search.", "aside": "You chose to stand aside."}.get(
                     k, "You chose to relax the checks.") + " It applies on the next run, within about 5 minutes.")
-            if c.get("deadline"):
+            in_force = bool((auto.active_payload(store.events()) or {}).get("params"))
+            carry = in_force and not c.get("deadline")
+            if carry:
+                st.write("The current rules carry on until a search finds better ones. You don't need to do anything.")
+            elif c.get("deadline"):
                 st.write(f"The current rules carry on until **{_uk(c['deadline']):%H:%M}**. With no answer by then, new {act} stops.")
             else:
                 st.write(f"It isn't {act} at the moment. You can still relax the checks to start it.")
@@ -1019,12 +1023,12 @@ def _choice_view(prefix, store, s, short):
                         st.rerun()
             if not opts:
                 st.write("No rules made money in both periods, even with the checks relaxed, so there is nothing safe to switch to.")
-            if c.get("deadline"):
+            if in_force:
                 k1, k2 = st.columns(2)
-                if k1.button("Keep the current rules until the next search", key=f"{prefix}_pick_keep"):
+                if not carry and k1.button("Keep the current rules until the next search", key=f"{prefix}_pick_keep"):
                     auto.choose(store, "keep")
                     st.rerun()
-                if k2.button("Stand aside now", key=f"{prefix}_pick_aside"):
+                if (k1 if carry else k2).button("Stand aside now", key=f"{prefix}_pick_aside"):
                     auto.choose(store, "aside")
                     st.rerun()
     if s.get("strict_checks"):

@@ -238,6 +238,7 @@ function ruleGroup(el, title, items) {
 const FOUND = {adopted:"The last search changed the rules.", kept_same:"The last search kept the same rules.",
   kept_current_close_enough:"The last search kept the rules, as the new ones weren't enough better.", blend_not_viable:"The last search kept the rules, as the new mix failed the safety checks.",
   no_recommendation:"The last search found no rules that passed the safety checks.", stand_aside:"The last search found no rules that passed, so buying is on hold.",
+  kept_none_passed:"The last search found no rules that passed, so it kept the current ones.",
   asking:"The last search found no rules that passed, so it is waiting for your choice.", relaxed:"The last search found no rules that passed, so you relaxed the checks.",
   no_coins_to_follow:"The last search found no coins to follow.", suggestion_only:"The last search only made a suggestion, as your own rules are locked."};
 function showTimes(s) {
@@ -286,16 +287,16 @@ function showRules(s) {
 function showAsk(s) {
   const c = s.choice, act = short ? "shorting" : "buying", on = !!c && s.status === "running";
   if (!on) return false;
-  const b = c.best, waiting = !!c.deadline;
-  $("askTitle").textContent = !c.picked && (c.options || waiting) ? "Your choice needed" : "No rules passed";
+  const b = c.best, waiting = !!c.deadline, carry = !waiting && !!(s.rules && s.rules.params);
+  $("askTitle").textContent = !c.picked && !carry && (c.options || waiting) ? "Your choice needed" : "No rules passed";
   $("askText").textContent = "No rules passed the safety checks. " + (c.picked ? "Your choice applies within about 5 minutes."
-    : waiting ? `New ${act} stops at ${when(c.deadline)} unless you choose.` : `It isn't ${act} for now.`);
+    : waiting ? `New ${act} stops at ${when(c.deadline)} unless you choose.` : carry ? "The current rules carry on, so you don't need to do anything." : `It isn't ${act} for now.`);
   rows($("askRows"), b ? [["Average per trade, after costs", pct(b.train_net)], ["Trades in the tuning period", String(b.train_trades)],
     ["On held-back prices", b.test_trades ? `${pct(b.test_net)} over ${b.test_trades}` : "No trades"]] : [], "");
   if (b) { const p = document.createElement("div"); p.textContent = "Most promising: " + b.rule + "."; $("askRows").prepend(p); }
   $("askFailed").textContent = b ? "Failed: " + b.failed.join("; ") + "." : "";
   $("askHow").textContent = c.picked ? "" : (c.options ? "To relax " + (b.failed.length === 1 ? "that check" : "those checks") + (waiting ? ", keep the current rules or stand aside" : "")
-    : waiting ? "There is nothing safe to switch to. To keep the current rules" : "") + (c.options || waiting ? `, open your dashboard and go to ${short ? "Shorting, then 2. Shorting recommender" : "Paper trading, then 3. Automatic recommender"}.` : "Nothing came close enough to relax the checks for.");
+    : waiting ? "There is nothing safe to switch to. To keep the current rules" : "") + (c.options || waiting ? `, open your dashboard and go to ${short ? "Shorting, then 2. Shorting recommender" : "Paper trading, then 3. Automatic recommender"}.` : carry ? "There is nothing safe to switch to." : "Nothing came close enough to relax the checks for.");
   return true;
 }
 function showPeak(s) {

@@ -5,9 +5,9 @@ Each run:
   1. If a re-tune is due, searches the last 48 hours of 5-minute data for the thresholds
      most likely to end in a net profit after spread (see paper_trading.optimise), and
      switches to them only if they are clearly better than the ones in use.
-     If nothing holds up on the unseen test slice, it asks first: the rules in force carry on for
-     up to choice_wait_hours while you choose to relax the checks, keep the rules or stand aside.
-     With no answer it stands aside (no new buys).
+     If nothing holds up on the unseen test slice, it alerts you, with any checks that could be
+     relaxed, and the rules in force carry on. With no_edge_action set to stand_aside they carry on
+     for choice_wait_hours only, and then it stops opening trades unless you choose otherwise.
   2. Advances a funded virtual account over the new bars, using whichever thresholds
      are in force. Trades and equity are stored permanently, because raw bars older
      than 48 hours are deleted.
@@ -56,9 +56,9 @@ DEFAULTS = {
     "follow_coins": [],              # the coins picked for "only" or "except"
     "min_price": 0.00001, "low": 0.0005, "high": 1000000.0, "max_flat": 40,
     "min_improvement_day": 0.1,      # a new set must earn this many more % of the reserve a day
-    "no_edge_action": "stand_aside", # stand_aside | keep (when no recommendation holds up)
-    "ask_first": True,               # before standing aside, ask and wait (see _ask)
-    "choice_wait_hours": 1.0,        # how long the rules in force carry on while waiting for an answer
+    "no_edge_action": "keep",        # keep | stand_aside: what happens when no recommendation holds up and you don't choose
+    "ask_first": True,               # alert you when no rules pass, with any checks that could be relaxed (see _ask)
+    "choice_wait_hours": 1.0,        # with stand_aside: how long the rules in force carry on while waiting for an answer
     "choice": None,                  # the open question and its options
     "strict_checks": None,           # the checks as they were before the first relaxation, to go back to
     "blend_on": True,                # fold each new recommendation into a running weighted blend (see blend_update)
@@ -853,21 +853,24 @@ def _ask(store, s, found, near, checks, now, in_force):
     # the one to recommend: as few checks relaxed as possible, then the highest return a day
     options.sort(key=lambda o: (o["key"] == "both", -o["row"]["train_return_per_day_%"]))
     content = {"options": options, "near": option("near", near) if near and not options else None, "searched_at": _iso(now)}
-    old = s.get("choice")
-    if old and (old.get("deadline") or not in_force):       # the same question: newer options, same deadline, no second alert
-        s["choice"] = _py({**old, **content})
+    old, keep = s.get("choice"), s["no_edge_action"] == "keep"
+    if old and (old.get("deadline") or not in_force or keep):   # the same question: newer options, same deadline, no second alert
+        s["choice"] = _py({**old, **content, **({"deadline": None} if keep else {})})
         return
-    deadline = _iso(now + pd.Timedelta(hours=float(s["choice_wait_hours"]))) if in_force else None
+    deadline = _iso(now + pd.Timedelta(hours=float(s["choice_wait_hours"]))) if in_force and not keep else None
     s["choice"] = _py({"id": _iso(now), "asked_at": _iso(now), "deadline": deadline, "done_n": 0, **content})
     act = "shorting" if side == "short" else "buying"
     best = options[0] if options else content["near"]
     if best:
         why = failed_short(best["row"], need)
         body = f"The best averaged {best['row']['train_net_%']:+.2f}% a trade but failed: {', '.join(why)}. "
-        body += (f"Relax {'that' if len(why) == 1 else 'those'}? " if options else "I wouldn't relax that. ")
+        body += (f"Relax {'that' if len(why) == 1 else 'those'}? " if options else "" if keep and in_force else "I wouldn't relax that. ")
     else:
-        body = "Nothing came close, so there is nothing to relax. "
-    body += f"Choose by {_clock(deadline)} or new {act} stops." if in_force else f"It isn't {act} for now."
+        body = "" if keep and in_force else "Nothing came close, so there is nothing to relax. "
+    if keep and in_force:
+        body += "The current rules carry on unless you do." if options else "There is nothing safe to switch to, so the current rules carry on."
+    else:
+        body += f"Choose by {_clock(deadline)} or new {act} stops." if in_force else f"It isn't {act} for now."
     title = ("Shorting: no" if side == "short" else "No") + " rules passed the safety checks"
     store.add_event("ask", {"id": s["choice"]["id"], "deadline": deadline, "title": title, "body": body,
                             "options": [o["key"] for o in options]}, now)
@@ -919,7 +922,7 @@ def _apply_pick(store, s, pick, now):
         s["choice"] = None
     elif key == "aside":
         s["choice"]["done_n"] = pick["n"]
-        if s["choice"].get("deadline"):
+        if (active_payload(store.events()) or {}).get("params"):
             _aside(store, s, now)
     else:
         if not s.get("strict_checks"):
@@ -1043,7 +1046,7 @@ def _retune(store, s, close, spreads, now, suggest_only=False):
     if s.get("objective") != "return":            # recommendations ranked the old way (by win rate) don't carry over
         s["blend"], s["objective"] = None, "return"
     base = _base_params(s)
-    ask = not suggest_only and s["no_edge_action"] == "stand_aside" and bool(s.get("ask_first", True))
+    ask = not suggest_only and bool(s.get("ask_first", True))
     checks = relaxations(s) if ask else {}
     res = optimise(close, spreads, coins, base, split_i, n_random=int(s["effort"]), min_trades=int(s["min_trades"]),
                    require_positive=bool(s["require_positive"]), require_significant=bool(s["require_significant"]),
@@ -1065,7 +1068,9 @@ def _retune(store, s, close, spreads, now, suggest_only=False):
         if ask:
             _ask(store, s, _py(res["relaxed"]), _py(res["near"]), checks, now, cur is not None)
             if cur is not None:
-                decision = "asking"
+                decision = "asking" if s["no_edge_action"] == "stand_aside" else "kept_none_passed"
+        elif not suggest_only and cur is not None and s["no_edge_action"] == "keep":
+            decision = "kept_none_passed"
         elif not suggest_only and cur is not None and s["no_edge_action"] == "stand_aside":
             _set_params(store, now, None, [], "aside")
             decision = "stand_aside"
@@ -1200,6 +1205,9 @@ def step(store, load_close, load_spreads, now=None, force_retune=False, log=prin
             s = store.get_settings()
             log(f"re-tune: {out['decision']}")
     waiting = (s.get("choice") or {}).get("deadline")
+    if waiting and s["no_edge_action"] == "keep":                     # asked before the default became keeping the rules
+        s["choice"]["deadline"] = waiting = None
+        store.put_settings(s)
     if running and waiting and now >= pd.Timestamp(waiting):
         if pending_pick(store, s) is None:                            # an answer given during this run is applied on the next one
             _aside(store, s, now)
