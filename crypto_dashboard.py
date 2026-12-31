@@ -24,7 +24,6 @@ from paper_trading import (
 
 st.set_page_config(page_title="Crypto 5-minute tracker", layout="wide")
 BAR_MIN = 5
-BTC = "BTC-GBP"
 
 
 def db_url():
@@ -70,13 +69,6 @@ def window_stats(close, n):
     gain = pd.Series(
         {c: (w[c].iloc[-1] / w[c].iloc[-1 - int(streak[c])] - 1) * 100 for c in w.columns}
     )
-    if BTC in close.columns and not close[BTC].iloc[-(n + 1):].isna().any():
-        b = close[BTC].iloc[-(n + 1):]
-        btc_gain = pd.Series(
-            {c: (b.iloc[-1] / b.iloc[-1 - int(streak[c])] - 1) * 100 for c in w.columns}
-        )
-    else:
-        btc_gain = pd.Series(np.nan, index=w.columns)
     return pd.DataFrame(
         {
             "up_bars": ups.sum(),
@@ -85,42 +77,11 @@ def window_stats(close, n):
             "up_%": (100 * ups.mean()).round(0),
             "current_up_streak": streak,
             "current_streak_gain_%": gain.round(2),
-            "btc_change_same_period_%": btc_gain.round(2),
             "longest_up_streak": ups.apply(longest, axis=0),
             "window_change_%": ((w.iloc[-1] / w.iloc[0] - 1) * 100).round(2),
             "last_price_gbp": w.iloc[-1],
         }
     )
-
-
-def btc_relations(close, n_ret, step):
-    """How each coin's returns relate to Bitcoin's.
-
-    step = bars per return (1 = 5 min, 3 = 15 min, 12 = 1 hour).
-    btc_corr         correlation of returns (1 = move together, 0 = unrelated,
-                     negative = opposite)
-    btc_beta         typical % move of the coin per 1% move in Bitcoin
-    btc_lead_corr    coin's return vs Bitcoin's return one interval EARLIER
-                     (clearly above 0 suggests the coin follows Bitcoin)
-    same_direction_% share of intervals, where both moved, that moved the same way
-    """
-    if BTC not in close.columns:
-        return None
-    c = close.iloc[(len(close) - 1) % step::step]
-    r = c.pct_change(fill_method=None).iloc[1:]
-    r = r.replace([np.inf, -np.inf], np.nan).iloc[-n_ret:]
-    b = r[BTC]
-    out = pd.DataFrame(
-        {
-            "btc_corr": r.corrwith(b),
-            "btc_beta": r.apply(lambda col: col.cov(b)) / b.var(),
-            "btc_lead_corr": r.apply(lambda col: col.corr(b.shift(1))),
-        }
-    )
-    sgn = np.sign(r).mul(np.sign(b), axis=0)
-    moved = (sgn != 0) & sgn.notna()
-    out["same_direction_%"] = 100 * (sgn > 0).sum() / moved.sum().replace(0, np.nan)
-    return out.round(2)
 
 
 def wilson(k, n, z=1.96):
@@ -145,11 +106,6 @@ def transitions(_close, stamp, max_k):
     h1_pct       % change over the next hour (12 bars)
     """
     parts = []
-    btc = (
-        _close[BTC].to_numpy(dtype=float)
-        if BTC in _close.columns
-        else np.full(len(_close), np.nan)
-    )
     for p in _close.columns:
         c = _close[p].to_numpy(dtype=float)
         n = len(c) - 1
@@ -167,7 +123,6 @@ def transitions(_close, stamp, max_k):
             gain = (c[idx] / c[start] - 1) * 100
             nxt = (c[idx + 1] / c[idx] - 1) * 100
             further = (c[idx + fwd] / c[idx] - 1) * 100
-            btc_gain = (btc[idx] / btc[start] - 1) * 100
         further = np.where(idx + fwd >= n, np.nan, further)   # run may still be going
         ahead = {}
         for name, bars in (("m30_pct", 6), ("h1_pct", 12)):   # NaN where that much time hasn't passed yet
@@ -188,7 +143,6 @@ def transitions(_close, stamp, max_k):
                     "further_pct": further[valid].astype("float32"),
                     "m30_pct": ahead["m30_pct"][valid].astype("float32"),
                     "h1_pct": ahead["h1_pct"][valid].astype("float32"),
-                    "btc_gain_pct": btc_gain[valid].astype("float32"),
                     "up": ups[valid].astype(int),
                     "flat": (d == 0)[valid].astype(int),
                 }
@@ -590,16 +544,6 @@ max_flat = st.sidebar.slider(
     "Ignore coins with more than this % of unchanged bars", 0, 100, 40
 )
 streak_target = st.sidebar.slider("Highlight up-streak of at least (bars)", 2, 12, 4)
-CORR_WINDOWS = {"6 hours": 72, "24 hours": 288, "3 days": 864, "All loaded": None}
-CORR_STEPS = {"5 minutes": 1, "15 minutes": 3, "1 hour": 12}
-corr_window = st.sidebar.selectbox("Bitcoin correlation window", list(CORR_WINDOWS), index=1)
-corr_step_label = st.sidebar.selectbox(
-    "Correlation interval", list(CORR_STEPS), index=1,
-    help="Longer intervals reduce distortion from coins that trade only occasionally.",
-)
-corr_step = CORR_STEPS[corr_step_label]
-corr_bars = CORR_WINDOWS[corr_window] or len(close)
-corr_n_ret = max(corr_bars // corr_step, 2)
 
 stats = window_stats(close, n_bars)
 stats = stats[
@@ -611,12 +555,6 @@ st.caption(
     f"Latest bar: {close.index[-1]:%d %b %Y %H:%M} UK time. "
     f"Each bar = {BAR_MIN} minutes; a streak of 6 = 30 minutes of rises."
 )
-
-rel = btc_relations(close, corr_n_ret, corr_step)
-if rel is None:
-    st.sidebar.warning(f"{BTC} not found in the database, so Bitcoin columns are hidden.")
-elif corr_n_ret < 20:
-    st.sidebar.warning("Few observations in this window; correlations are unreliable.")
 
 tab1, tab2, tab3, tab4, short_main, tab5 = st.tabs(
     ["Consistency ranking", "Single coin", "Continuation odds", "Paper trading", "Shorting", "History archive"]
@@ -640,16 +578,6 @@ with tab1:
 
     table = table.copy()
     table["streak_minutes"] = table["current_up_streak"] * BAR_MIN
-    if rel is not None:
-        table = table.join(rel)
-        st.caption(
-            f"Bitcoin columns use {corr_step_label} returns over the last {corr_window.lower()}. "
-            "btc_corr: 1 = moves with Bitcoin, 0 = unrelated, negative = opposite. "
-            "btc_beta: coin's % move per 1% Bitcoin move. btc_lead_corr well above 0 "
-            "suggests the coin follows Bitcoin a moment later. "
-            "btc_change_same_period_% is Bitcoin's move over the same time as the coin's streak: "
-            "a coin rising while Bitcoin is flat or falling is moving on its own."
-        )
     st.write(f"{len(table)} coins")
 
     def shade(row):
@@ -676,24 +604,6 @@ with tab2:
         lambda x: "up" if x > 0 else ("down" if x < 0 else "")
     )
     st.line_chart(s["close_gbp"])
-    if rel is not None and pick != BTC and pick in rel.index:
-        r0 = rel.loc[pick]
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Correlation with Bitcoin", f"{r0['btc_corr']:.2f}")
-        m2.metric("Beta (move per 1% BTC)", f"{r0['btc_beta']:.2f}")
-        m3.metric("Follows BTC one interval later", f"{r0['btc_lead_corr']:.2f}")
-        m4.metric("Moves same direction", f"{r0['same_direction_%']:.0f}%")
-        st.caption(
-            f"Based on {corr_step_label} returns over the last {corr_window.lower()}. "
-            "Both lines below start at 100 so you can compare their paths."
-        )
-        both = close[[pick, BTC]].iloc[-bars:]
-        st.line_chart(both / both.iloc[0] * 100)
-        cs = close[[pick, BTC]].iloc[(len(close) - 1) % corr_step::corr_step]
-        rr = cs.pct_change(fill_method=None)
-        roll = rr[pick].rolling(max(12, 288 // corr_step)).corr(rr[BTC])
-        st.caption("Rolling correlation with Bitcoin (24-hour window)")
-        st.line_chart(roll.iloc[-max(bars // corr_step, 2):])
     st.dataframe(s.iloc[::-1], use_container_width=True)
 
 # --------------------------------------------------------------------- tab 4
@@ -742,7 +652,7 @@ with tab4:
             st.success(f"In use since {t_set:%d %b %H:%M} (run {a_set['run_id']}): {how}.")
             tbl = pd.DataFrame([{
                 "": "In use",
-                "streak ≥ (bars)": None if P.rise_bars else P.min_streak, "rise within (bars)": P.rise_bars, "gain from %": P.min_gain, "gain to %": P.max_gain, "Bitcoin": P.btc_filter,
+                "streak ≥ (bars)": None if P.rise_bars else P.min_streak, "rise within (bars)": P.rise_bars, "gain from %": P.min_gain, "gain to %": P.max_gain,
                 "take profit % (net)": P.take_profit, "stop loss %": P.stop_loss, "non-rise bars": P.exit_after_non_rises,
                 "max hold (bars)": P.max_hold, "first check (bars)": P.check_bars, "profit by then %": P.check_profit,
                 "then every (bars)": P.step_bars, "extra profit each time %": P.step_profit, "wait (bars)": P.entry_delay, "min coin price £": P.min_price,
@@ -752,7 +662,7 @@ with tab4:
             if raw:
                 tbl = pd.concat([tbl, pd.DataFrame([{
                     "": "Latest raw search result", "streak ≥ (bars)": raw["min_streak"], "gain from %": raw["min_gain"],
-                    "gain to %": raw["max_gain"], "Bitcoin": raw["btc_filter"], "take profit % (net)": raw.get("take_profit", 0),
+                    "gain to %": raw["max_gain"], "take profit % (net)": raw.get("take_profit", 0),
                     "stop loss %": raw["stop_loss"], "non-rise bars": raw.get("exit_after_non_rises", 0), "max hold (bars)": raw.get("max_hold", 0),
                     "first check (bars)": raw.get("check_bars", 0), "profit by then %": raw.get("check_profit", 0),
                     "then every (bars)": raw.get("step_bars", 0), "extra profit each time %": raw.get("step_profit", 0)}])],
@@ -1226,7 +1136,7 @@ def _recommender_view(prefix, short=False):
                         f"Source: **{pay.get('source')}** (set {_uk(set_at):%d %b %H:%M}). {'Short' if short else 'Buy'} when a coin has risen "
                         + (f"{p_['min_gain']:g}% to {p_['max_gain']:g}% above its lowest price of the last {auto.span(p_['rise_bars'])}" if p_.get("rise_bars") else
                            f"at least {p_['min_streak']} bars in a row, gaining {p_['min_gain']:g}% to {p_['max_gain']:g}%")
-                        + f", Bitcoin: {p_['btc_filter']}. "
+                        + ". "
                         + (f"{'Buy back' if short else 'Sell'} at any time on a {p_['stop_loss']:g}% loss, or {auto.check_text(p_)}." if p_.get("check_bars") else
                         f"{'Buy back' if short else 'Sell'} at the first of: take profit {p_['take_profit']:g}% net of costs, stop loss {p_['stop_loss']:g}%, "
                         f"{p_['exit_after_non_rises']} non-{'falling' if short else 'rising'} bar(s), or {p_['max_hold']} bars (0 = off).")
@@ -1270,8 +1180,6 @@ def _recommender_view(prefix, short=False):
                 m_streak = 1 if windowed else q1.number_input("Rising streak of at least (bars)", 1, 30, int(mp.get("min_streak", 4)), key=f"{prefix}_m_streak")
                 m_min = q1.number_input("Rise of at least (%)" if windowed else "Streak gain so far at least (%)", 0.0, 100.0, float(mp.get("min_gain", 0.5)), 0.1, key=f"{prefix}_m_min")
                 m_max = q1.number_input("...and no more than (%)", 0.0, 1000.0, float(mp.get("max_gain", 5.0)), 0.5, key=f"{prefix}_m_max")
-                m_btc = q2.selectbox("Bitcoin over the same period", ["any", "rising", "not_rising"],
-                                     index=["any", "rising", "not_rising"].index(mp.get("btc_filter", "any")), key=f"{prefix}_m_btc")
                 m_kind = st.radio("How trades close", ["checks", "fixed"], index=0 if not mp or mp.get("check_bars") else 1, horizontal=True, key=f"{prefix}_m_kind",
                                   format_func={"checks": "Stop loss and profit checks (lets winners run)", "fixed": "Fixed target and time limit"}.get)
                 checks_on = m_kind == "checks"
@@ -1287,7 +1195,7 @@ def _recommender_view(prefix, short=False):
                 m_hold = 0 if checks_on else q3.number_input("Maximum hold (bars, 0 = off)", 0, 600, int(mp.get("max_hold", 36)), key=f"{prefix}_m_hold")
                 if st.button("Lock these thresholds", key=f"{prefix}_lock"):
                     auto.set_manual(store, Params(
-                        rise_bars=int(round(m_rise / BAR_MIN)), min_streak=int(m_streak), min_gain=float(m_min), max_gain=float(m_max), btc_filter=m_btc,
+                        rise_bars=int(round(m_rise / BAR_MIN)), min_streak=int(m_streak), min_gain=float(m_min), max_gain=float(m_max),
                         take_profit=float(m_tp), stop_loss=float(m_sl), exit_after_non_rises=int(m_nr), max_hold=int(m_hold),
                         check_bars=int(round(m_a / BAR_MIN)) if checks_on else 0, check_profit=float(m_y) if checks_on else 0.0,
                         step_bars=int(round(m_c / BAR_MIN)) if checks_on else 0, step_profit=float(m_b) if checks_on else 0.0,
@@ -1384,7 +1292,7 @@ with short_main:
 def load_archive():
     try:
         with get_engine().connect() as conn:
-            stats = pd.read_sql(text("SELECT k, gbucket, btc, band, n, ups, flats, sum_next, n_further, sum_further FROM streak_stats"), conn)
+            stats = pd.read_sql(text("SELECT k, gbucket, band, n, ups, flats, sum_next, n_further, sum_further FROM streak_stats"), conn)
             cov = pd.read_sql(text("SELECT MIN(hour) AS first_hour, MAX(hour) AS last_hour, COUNT(*) AS rows_, COUNT(DISTINCT product) AS coins FROM crypto_hourly"), conn)
         return stats, cov.iloc[0].to_dict()
     except Exception:
@@ -1413,16 +1321,13 @@ with tab5:
             f"{int(arch['n'].sum()):,} five-minute moves summarised across {int(cov['coins'])} coins "
             f"({int(cov['rows_']):,} hourly rows, {str(cov['first_hour'])[:16]} to {str(cov['last_hour'])[:16]} UTC)."
         )
-        a1, a2, a3 = st.columns(3)
-        btc_pick = a1.radio("Bitcoin over the same period", ["Any", "Rising", "Not rising"], horizontal=True, key="ar_btc")
+        a2, a3 = st.columns(2)
         band_names = ["under £0.0001", "£0.0001 to £0.001", "£0.001 to £0.01", "£0.01 to £0.1", "£0.1 to £1", "£1 to £10", "over £10"]
         band_pick = a2.multiselect("Price bands", band_names, default=band_names, key="ar_band")
         metric = a3.selectbox("Cells show", ["Chance next bar rises (%)", "Average next bar move (%)", "Average further gain (%)", "Number of cases"], key="ar_metric")
         min_n = st.number_input("Hide cells with fewer cases than", 1, 1000000, 200, key="ar_min")
 
         f = arch.copy()
-        if btc_pick != "Any":
-            f = f[f["btc"] == (1 if btc_pick == "Rising" else 0)]
         f = f[f["band"].isin([band_names.index(b) for b in band_pick])]
         g = f.groupby(["k", "gbucket"]).sum(numeric_only=True)
         gain_labels = ["0 to 0.25%", "0.25 to 0.5%", "0.5 to 1%", "1 to 2%", "2 to 3%", "3 to 5%", "5 to 10%", "10%+"]
@@ -1533,7 +1438,7 @@ with tab3:
         st.bar_chart(agg["P(next bar up) %"])
         st.caption(
             "If the 95% range is wide or overlaps the 0-streak figure, the "
-            "pattern is not reliable. Many coins move together with Bitcoin, "
+            "pattern is not reliable. Coins often rise and fall together, "
             "so observations are not fully independent."
         )
 
@@ -1563,8 +1468,6 @@ with tab3:
                     "similar_n": sm["n"] if sm else 0,
                     "avg_next_30m_%": round(sm["m30_mean"], 3) if sm else None,
                     "avg_next_1h_%": round(sm["h1_mean"], 3) if sm else None,
-                    "btc_corr": rel.loc[p, "btc_corr"] if rel is not None and p in rel.index else None,
-                    "btc_change_same_period_%": r["btc_change_same_period_%"],
                     "current_up_streak": int(r["current_up_streak"]),
                     "all_coins_P_up_%": round(100 * pu / pn, 1),
                     "all_coins_n": int(pn),
@@ -1634,31 +1537,6 @@ with tab3:
                 "whether or not the streak carried on. Spread and fees are not taken off. Neighbouring cases "
                 "overlap in time, so there is less independent evidence than the case count suggests."
             )
-            if rel is not None:
-                cmp_rows = []
-                for label, mask in [
-                    ("All similar cases", pd.Series(True, index=sub.index)),
-                    ("Bitcoin also rose over the same period", sub["btc_gain_pct"] > 0),
-                    ("Bitcoin flat or fell over the same period", sub["btc_gain_pct"] <= 0),
-                ]:
-                    sb = summarise(sub[mask])
-                    if sb:
-                        cmp_rows.append(
-                            {
-                                "Condition": label,
-                                "cases": sb["n"],
-                                "P(next up) %": round(sb["p_up"], 1),
-                                "next bar median %": round(sb["next_median"], 3),
-                                "further gain median %": round(sb["further_median"], 3),
-                            }
-                        )
-                st.markdown("**Does Bitcoin matter?**")
-                st.dataframe(pd.DataFrame(cmp_rows), use_container_width=True)
-                st.caption(
-                    "If the rows are similar, the streak behaves the same whatever "
-                    "Bitcoin is doing. Large differences with plenty of cases mean "
-                    "Bitcoin's direction is worth checking before you read a streak."
-                )
 
         st.markdown("**By size of gain so far**")
         edges = [0, 0.25, 0.5, 1, 2, 5, 10, np.inf]

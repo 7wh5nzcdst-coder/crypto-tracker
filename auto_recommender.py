@@ -64,7 +64,7 @@ DEFAULTS = {
     "strict_checks": None,           # the checks as they were before the first relaxation, to go back to
     "blend_on": True,                # fold each new recommendation into a running weighted blend (see blend_update)
     "blend_max_n": 30,               # n stops rising here, so each new recommendation keeps at least 1/(max+1) of the weight; 0 = no limit
-    "blend": None,                   # {"n": recommendations so far, "vals": blended numbers, "votes": weight per Bitcoin setting}
+    "blend": None,                   # {"n": recommendations so far, "vals": blended numbers}
     # two separate rules, each measured against the starting reserve ("start") or the highest reserve reached ("peak"); 0 = off
     "stop_buy_pct": 90.0,            # stop buying if equity falls below this %; open positions keep running to their own exits
     "stop_buy_basis": "start",
@@ -81,7 +81,7 @@ DEFAULTS = {
 # Thresholds the shorting copy starts with, tested on a year of Binance prices (December 2025 to
 # November 2026). They are locked because 48 hours rarely holds enough 10% rises to search on.
 SHORT_PARAMS = {
-    "min_streak": 1, "min_gain": 10.0, "max_gain": 1000.0, "btc_filter": "any",
+    "min_streak": 1, "min_gain": 10.0, "max_gain": 1000.0,
     "take_profit": 0.0, "stop_loss": 20.0, "exit_after_non_rises": 0, "max_hold": 36,
 }
 SHORT_DEFAULTS = {
@@ -93,7 +93,8 @@ SHORT_DEFAULTS = {
 
 
 # ------------------------------------------------------------- weighting of recommendations
-_BLEND_NUM = [k for k in SPACE if k != "btc_filter"]
+_BLEND_NUM = list(SPACE)
+OBJECTIVE = "checkpoints_no_btc"      # the kind of rules searched for. A run last tuned for another kind re-tunes on its next update
 _BLEND_INT = ("min_streak", "check_bars", "step_bars")
 
 
@@ -113,29 +114,25 @@ def blend_update(state, new_vals, max_n=0):
         old x n/(n+1)  +  new x 1/(n+1)
     and n goes up by one. The first recommendation has n = 0, so it is taken as it is;
     the second counts 1/2 old and 1/2 new, the third 2/3 and 1/3, and so on, which is a
-    plain average of every recommendation so far. The Bitcoin setting is a category, so each
-    option keeps a weight that is blended the same way and the heaviest one wins.
+    plain average of every recommendation so far.
     """
-    st = state or {"n": 0, "vals": {}, "votes": {}}
+    st = state or {"n": 0, "vals": {}}
     n = int(st["n"])
     if max_n and n > max_n:
         n = int(max_n)                                  # the cap was lowered after n had grown past it
     w_old, w_new = n / (n + 1), 1 / (n + 1)
     vals = {k: (float(st["vals"][k]) * w_old + float(new_vals[k]) * w_new) if n and k in st["vals"] else float(new_vals[k])
             for k in _BLEND_NUM}
-    votes = {c: float(st.get("votes", {}).get(c, 0.0)) * w_old + (w_new if new_vals["btc_filter"] == c else 0.0)
-             for c in SPACE["btc_filter"]}
     n_next = min(n + 1, int(max_n)) if max_n else n + 1  # at the cap n stays put: old x max/(max+1) + new x 1/(max+1)
-    return {"n": n_next, "count": int(st.get("count", st["n"])) + 1, "vals": vals, "votes": votes}
+    return {"n": n_next, "count": int(st.get("count", st["n"])) + 1, "vals": vals}
 
 
 def blend_params(state):
-    """The blend as usable thresholds: whole numbers where a count is needed, Bitcoin setting = heaviest vote."""
+    """The blend as usable thresholds: whole numbers where a count is needed."""
     v = state["vals"]
     out = {k: (int(round(v[k])) if k in _BLEND_INT else round(float(v[k]), 4)) for k in _BLEND_NUM}
     for k in _BLEND_INT:
         out[k] = max(1, out[k])
-    out["btc_filter"] = max(SPACE["btc_filter"], key=lambda c: state["votes"][c])   # a tie goes to the earlier option ("any" first)
     return out
 
 
@@ -843,9 +840,8 @@ def rule_text(v, side="long"):
            f"{int(v['exit_after_non_rises']) * 5} min without a {'fall' if side == 'short' else 'rise'}" if v.get("exit_after_non_rises") else "",
            span(v["max_hold"]) if v.get("max_hold") else ""]
     checks = check_text(v, side)
-    btc = {"rising": ", with Bitcoin rising", "not_rising": ", with Bitcoin not rising"}.get(v["btc_filter"], "")
     rise = f"a rise of {gain} within {span(v['rise_bars'])}" if v.get("rise_bars") else f"{n} rise{'s' if n != 1 else ''} in a row adding {gain}"
-    return (f"{'short' if side == 'short' else 'buy'} after {rise}{btc}; "
+    return (f"{'short' if side == 'short' else 'buy'} after {rise}; "
             f"{'buy back' if side == 'short' else 'sell'} at " + " or ".join(x for x in out if x)
             + (f"; or {checks}" if checks and any(out) else checks))
 
@@ -1066,8 +1062,8 @@ def _retune(store, s, close, spreads, now, suggest_only=False):
         return "no_coins_to_follow"
     split_i = int(len(close) * s["train_share"] / 100)
     slots = int(s["slots"] or s["slots_resolved"] or 0)
-    if s.get("objective") != "checkpoints":       # recommendations with the older closing rules don't carry over
-        s["blend"], s["objective"] = None, "checkpoints"
+    if s.get("objective") != OBJECTIVE:           # recommendations from an older kind of search don't carry over
+        s["blend"], s["objective"] = None, OBJECTIVE
     base = _base_params(s)
     ask = not suggest_only and bool(s.get("ask_first", True))
     checks = relaxations(s) if ask else {}
@@ -1194,7 +1190,7 @@ def step(store, load_close, load_spreads, now=None, force_retune=False, log=prin
             log(f"your choice: {pick['payload']['key']}")
     last = s.get("last_retune_at")
     overdue = last is None or (now - pd.Timestamp(last)).total_seconds() / 3600 >= s["retune_every_hours"]
-    due = running and not s["lock_params"] and (force_retune or s["force_retune"] or overdue)
+    due = running and not s["lock_params"] and (force_retune or s["force_retune"] or overdue or s.get("objective") != OBJECTIVE)
 
     # Locked thresholds carry over a restart: apply them if this run has had no rules yet.
     # (start_short already asks for that itself.)
@@ -1248,7 +1244,7 @@ def step(store, load_close, load_spreads, now=None, force_retune=False, log=prin
         return out
 
     # Read only what this update can use: coins held, coins that could be bought on the new bars,
-    # and the Bitcoin references, with enough earlier bars to measure a run of rises.
+    # and the Bitcoin prices that give the exchange rates, with enough earlier bars to measure a run of rises.
     after = pd.Timestamp(acct["last_ts"] or acct["start_ts"])
     held = {o["coin"] for o in acct["open"]}
     buyable = set()

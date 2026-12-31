@@ -58,7 +58,6 @@ class Params:
     min_streak: int = 4              # rising bars in a row
     min_gain: float = 0.5            # % gained so far during the streak
     max_gain: float = 5.0            # skip streaks already up more than this %
-    btc_filter: str = "any"          # any | rising | not_rising (same period)
     entry_delay: int = 0             # bars to wait after the signal before buying
     rise_bars: int = 0               # 0 = the gain is over an unbroken run of rises. Otherwise it is measured from the lowest
                                      # price in this many bars before, dips allowed, and min_streak is not used
@@ -178,7 +177,6 @@ def find_trades(close, coins, spreads, p):
     ts = close.index
     n_bars = len(close)
     max_slots = int(p.max_reserve // STAKE) if p.max_reserve and p.max_reserve > 0 else 0
-    btc = close[BTC].to_numpy(float) if BTC in close.columns else None
 
     series, by_bar = {}, {}
     for coin in coins:
@@ -191,10 +189,6 @@ def find_trades(close, coins, spreads, p):
         with np.errstate(divide="ignore", invalid="ignore"):
             gain = (c / c[start] - 1) * 100
         cond = (streak >= p.min_streak) & (gain >= p.min_gain) & (gain <= p.max_gain)
-        if p.btc_filter != "any" and btc is not None:
-            with np.errstate(divide="ignore", invalid="ignore"):
-                bg = (btc / btc[start] - 1) * 100
-            cond &= (bg > 0) if p.btc_filter == "rising" else (bg <= 0)
         cond &= ~np.isnan(gain)
         series[coin] = (c, streak, gain)
         for sig in np.flatnonzero(cond):
@@ -510,7 +504,6 @@ SPACE = {
     "min_streak": [2, 3, 4, 5, 6, 8],
     "min_gain": [0.0, 0.25, 0.5, 1.0, 2.0],
     "max_gain": [2.0, 5.0, 10.0, 100.0],
-    "btc_filter": ["any", "rising", "not_rising"],
     "stop_loss": [1.0, 2.0, 3.0, 5.0],
     "check_bars": [3, 6, 12, 24],
     "check_profit": [0.0, 0.5, 1.0, 2.0],
@@ -524,7 +517,6 @@ SHORT_SPACE = {
     "min_streak": [1, 2, 3, 5],
     "min_gain": [3.0, 5.0, 7.0, 10.0, 15.0],
     "max_gain": [20.0, 50.0, 1000.0],
-    "btc_filter": ["any", "rising", "not_rising"],
     "stop_loss": [5.0, 10.0, 15.0, 20.0],
     "check_bars": [6, 12, 24, 36],
     "check_profit": [0.0, 1.0, 2.0, 3.0],
@@ -553,7 +545,6 @@ def wilson_lower(k, n, z=1.96):
 
 def prepare(close, coins):
     """Per-coin arrays computed once, so thousands of parameter sets can be tried quickly."""
-    btc = close[BTC].to_numpy(float) if BTC in close.columns else None
     cache = {}
     for coin in coins:
         c = close[coin].to_numpy(float)
@@ -563,14 +554,7 @@ def prepare(close, coins):
         start = np.arange(len(c)) - streak
         with np.errstate(divide="ignore", invalid="ignore"):
             gain = (c / c[start] - 1) * 100
-        d = {"c": c, "streak": streak, "gain": gain, "valid": ~np.isnan(gain)}
-        if btc is not None:
-            with np.errstate(divide="ignore", invalid="ignore"):
-                bg = (btc / btc[start] - 1) * 100
-            d["btc"] = btc
-            d["btc_up"] = bg > 0
-            d["btc_not_up"] = bg <= 0
-        cache[coin] = d
+        cache[coin] = {"c": c, "streak": streak, "gain": gain, "valid": ~np.isnan(gain)}
     return cache
 
 
@@ -590,18 +574,8 @@ def entry_signal(d, p):
         if key not in d:
             d[key] = rise_from_low(d["c"], p.rise_bars)
         gain = d[key]
-        cond = (gain >= p.min_gain) & (gain <= p.max_gain)
-        if p.btc_filter != "any" and "btc" in d:
-            b, k = d["btc"], int(p.rise_bars)
-            change = np.full(len(b), np.nan)
-            change[k:] = b[k:] - b[:-k]
-            cond &= (change > 0) if p.btc_filter == "rising" else (change <= 0)
-        return cond, gain
+        return (gain >= p.min_gain) & (gain <= p.max_gain), gain
     cond = (d["streak"] >= p.min_streak) & (d["gain"] >= p.min_gain) & (d["gain"] <= p.max_gain) & d["valid"]
-    if p.btc_filter == "rising" and "btc_up" in d:
-        cond &= d["btc_up"]
-    elif p.btc_filter == "not_rising" and "btc_not_up" in d:
-        cond &= d["btc_not_up"]
     return cond, d["gain"]
 
 
