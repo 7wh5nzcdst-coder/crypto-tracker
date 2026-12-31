@@ -44,6 +44,7 @@ begin
     ru as (select n, ts, p->'params' as params, p->>'source' as source, lag(p->'params') over (order by n) as before from ev where jsonb_typeof(p->'params') = 'object'),
     q as (select equity, ts::timestamptz as t, row_number() over (order by ts::timestamptz) as i, count(*) over () as c from %2$I where run = $1)
     select jsonb_build_object(
+      'curve_min', coalesce((select jsonb_agg((extract(epoch from t) / 60)::bigint order by t) from q where i %% greatest(1, c / 200) = 0 or i = 1 or i = c), '[]'::jsonb),
       'curve', coalesce((select jsonb_agg(equity order by t) from q where i %% greatest(1, c / 200) = 0 or i = 1 or i = c), '[]'::jsonb),
       'rules', coalesce((select jsonb_agg(jsonb_build_object('since', ts, 'source', source, 'params', params) order by n) from ru where params is distinct from before), '[]'::jsonb),
       'trades', coalesce((select jsonb_agg(x) from (select coin, exit_ts, net_pct, pnl_gbp, reason from %3$I where run = $1 order by exit_ts::timestamptz desc limit 1000) x), '[]'::jsonb))

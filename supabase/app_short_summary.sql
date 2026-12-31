@@ -48,6 +48,7 @@ begin
     'trades', coalesce((select jsonb_agg(x) from (select t.coin, t.exit_ts, t.net_pct, t.pnl_gbp, t.reason from short_trades t where t.run = v_run order by t.exit_ts::timestamptz desc limit 1000) x), '[]'::jsonb),
     'totals', (select jsonb_build_object('trades', count(*), 'pnl', coalesce(sum(t.pnl_gbp), 0)) from short_trades t where t.run = v_run),
     'events', coalesce((select jsonb_agg(x) from (select v.ts, v.kind, v.payload::jsonb->>'reason' as reason from short_events v where v.kind in ('abort','buy_stop','start','stop','pause','resume','resume_buying','data_gap') order by v.n desc limit 8) x), '[]'::jsonb),
+    'curve_min', coalesce((select jsonb_agg((extract(epoch from c.t) / 60)::bigint order by c.t) from (select e.equity, e.ts::timestamptz t from short_equity e where e.run = v_run and e.ts::timestamptz > now() - interval '48 hours') c), '[]'::jsonb),
     'curve', coalesce((select jsonb_agg(c.equity order by c.t) from (select e.equity, e.ts::timestamptz t from short_equity e where e.run = v_run and e.ts::timestamptz > now() - interval '48 hours') c), '[]'::jsonb)
   );
 end $function$;

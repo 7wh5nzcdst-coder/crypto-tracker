@@ -23,10 +23,10 @@ section{background:var(--card);border:1px solid var(--line);border-radius:12px;p
 .row{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-top:1px solid var(--line);font-variant-numeric:tabular-nums}
 .row:first-of-type{border-top:0}section[hidden]{display:none}.row span:last-child{white-space:nowrap;text-align:right}.mute{color:var(--mute);font-size:14px}.up{color:var(--up)}.down{color:var(--down)}.warn{color:var(--warn)}
 button{font:inherit;font-weight:600;width:100%;padding:12px;border-radius:10px;border:0;background:var(--accent);color:var(--bg)}
-.tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;background:var(--card);border:1px solid var(--line);border-radius:12px}
-.tabs button{padding:9px;background:none;color:var(--mute)}.tabs button[aria-selected=true]{background:var(--accent);color:var(--bg)}
+.tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding:4px;background:var(--card);border:1px solid var(--line);border-radius:12px}
+.tabs button{padding:9px 4px;background:none;color:var(--mute)}.tabs button[aria-selected=true]{background:var(--accent);color:var(--bg)}
 button.quiet{background:none;color:var(--mute);font-weight:400}
-svg{width:100%;height:64px;display:block}svg[hidden]{display:none}
+svg{width:100%;height:64px;display:block}svg[hidden]{display:none}.axis{position:relative;height:18px;font-size:12px;color:var(--mute);font-variant-numeric:tabular-nums}.axis[hidden]{display:none}.axis span{position:absolute;white-space:nowrap}
 button.row{background:none;color:inherit;font-weight:400;text-align:left;border-radius:0;padding:6px 0;border-top:1px solid var(--line);cursor:pointer}
 button.row:first-of-type{border-top:0}button.row>span:first-child{flex:1;min-width:0}
 button.row::after{content:"";flex:none;width:7px;height:7px;margin:8px 4px 0 0;border:solid var(--mute);border-width:0 2px 2px 0;transform:rotate(-45deg)}
@@ -45,13 +45,13 @@ button.line{background:none;color:var(--down);border:1px solid var(--line)}butto
 <body>
 <main>
   <div><h1>Crypto tracker</h1><div class="mute" id="fresh">Loading…</div></div>
-  <div class="tabs" role="tablist" aria-label="Recommender"><button role="tab" id="tabLong" aria-selected="true">Buying</button><button role="tab" id="tabShort" aria-selected="false">Shorting</button></div>
+  <div class="tabs" role="tablist" aria-label="Recommender"><button role="tab" id="tabLong" aria-selected="true">Buying</button><button role="tab" id="tabShort" aria-selected="false">Shorting</button><button role="tab" id="tabPast" aria-selected="false">Past runs</button></div>
   <section id="alerts">
     <h2>Alerts</h2>
     <div id="alertText" class="mute">For buying and shorting: abort rules, a choice to make when no rules pass or every place is full, and a daily profit and loss summary at 8pm. Also a stopped collector.</div>
     <div style="margin-top:10px"><button id="enable" hidden>Enable notifications</button><button id="disable" class="quiet" hidden>Turn off on this phone</button></div>
   </section>
-  <section><h2 id="accountTitle">Paper account</h2><div class="big" id="equity">–</div><div id="change" class="mute"></div><div id="reserve" class="mute"></div><div id="status"></div><svg id="curve" viewBox="0 0 100 40" preserveAspectRatio="none" role="img" aria-label="Account value over 48 hours"></svg></section>
+  <section><h2 id="accountTitle">Paper account</h2><div class="big" id="equity">–</div><div id="change" class="mute"></div><div id="reserve" class="mute"></div><div id="status"></div><svg id="curve" viewBox="0 0 100 40" preserveAspectRatio="none" role="img" aria-label="Account value over the last 48 hours"></svg><div id="curveAxis" class="axis" hidden></div></section>
   <section id="ask"><h2 id="askTitle"></h2><div id="askText"></div><div id="askRows"></div><div id="askFailed" class="warn"></div><div id="askHow" class="mute"></div></section>
   <section id="peakAsk"><h2>Raise the peak?</h2><div id="peakAskText"></div><div id="peakAskRows"></div><div id="peakAskHow" class="mute"></div></section>
   <section><h2>Coins held at once</h2><div id="peakRows" class="mute"></div></section>
@@ -59,11 +59,12 @@ button.line{background:none;color:var(--down);border:1px solid var(--line)}butto
   <section><h2>Open positions</h2><div id="open" class="mute">None</div></section>
   <section><h2>Closed trades</h2><div id="totals" class="mute"></div><div id="trades" class="mute">None yet</div><button id="allOpen" class="line plain" hidden></button></section>
   <section><h2>Events</h2><div id="events" class="mute">None yet</div></section>
-  <section><h2>Past runs</h2><div class="mute">Each restart with a fresh reserve starts a new run. Tap an earlier one to look through it.</div><div id="runs" class="mute" style="margin-top:6px">Loading…</div></section>
+  <section class="past" hidden><h2>Buying</h2><div id="runsLong" class="mute">Loading…</div></section>
+  <section class="past" hidden><h2>Shorting</h2><div id="runsShort" class="mute">Loading…</div></section>
   <dialog id="run" aria-labelledby="runTitle">
     <div class="sheetTop"><h2 id="runTitle"></h2><button id="runClose" class="quiet">Done</button></div>
     <div class="sheetBody"><div id="runResult" class="big"></div><div id="runText" class="mute"></div>
-      <svg id="runCurve" viewBox="0 0 100 40" preserveAspectRatio="none" role="img" aria-label="Account value over the run" hidden></svg>
+      <svg id="runCurve" viewBox="0 0 100 40" preserveAspectRatio="none" role="img" aria-label="Account value over the run" hidden></svg><div id="runCurveAxis" class="axis" hidden></div>
       <div id="runFacts" style="margin-top:8px"></div><div id="runIn"></div><div id="runOut"></div><div id="runRules" class="mute"></div>
       <h3>Trades</h3><div id="runTrades" class="mute"></div></div>
   </dialog>
@@ -233,7 +234,8 @@ function rows(el, items, empty) {
     if (trade) { d.type = "button"; d.setAttribute("aria-haspopup", "dialog"); d.onclick = typeof trade === "function" ? trade : () => openTrade(trade); }
   }
 }
-let short = location.hash === "#shorting";      // which recommender the page is showing
+let view = {"#shorting":"short", "#past":"past"}[location.hash] || "long";   // which tab is showing
+let short = view === "short";                     // which recommender the figures are for
 const NAMES = {abort:"Abort: closed everything", buy_stop:"New trades stopped", start:"Started", stop:"Stopped", pause:"Paused", resume:"Resumed", resume_buying:"New trades resumed", data_gap:"Data gap"};
 const WHY = {"stop loss":["Stop loss: the price fell too far", "Stop loss: the price rose too far"], "take profit":["Reached its profit target", "Reached its profit target"],
   "streak broke":["The price stopped rising", "The price stopped falling"], "max hold":["Held for the longest time allowed", "Held for the longest time allowed"],
@@ -328,13 +330,35 @@ function showPeak(s) {
   $("peakAskHow").textContent = q.picked ? "" : `To choose, open your dashboard and go to ${short ? "Shorting, then 2. Shorting recommender" : "Paper trading, then 3. Automatic recommender"}.`;
   return true;
 }
-function drawCurve(el, values) {
+const ukHour = new Intl.DateTimeFormat("en-GB", {timeZone:"Europe/London", hour:"2-digit", hourCycle:"h23"});
+const ukText = (min, o) => new Date(min * 60000).toLocaleString("en-GB", {timeZone:"Europe/London", ...o});
+const clock = min => ukText(min, {hour:"2-digit", minute:"2-digit"}), dayText = min => ukText(min, {day:"numeric", month:"short"});
+function timeTicks(from, to) {                     // up to 5 round UK times: [minute, label]. Midnight shows the date
+  const hours = [];
+  for (let m = Math.ceil(from / 60) * 60; m <= to; m += 60) hours.push([m, Number(ukHour.format(new Date(m * 60000)))]);
+  for (const step of [1, 2, 3, 6, 12, 24]) {
+    const t = hours.filter(h => h[1] % step === 0);
+    if (t.length <= 5 && t.length > 1) return t.map(([m, h]) => [m, h ? clock(m) : dayText(m)]);
+  }
+  const days = hours.filter(h => h[1] === 0), every = Math.ceil(days.length / 5);
+  if (days.length > 5) return days.filter((_, i) => i % every === 0).map(([m]) => [m, dayText(m)]);
+  return [[from, clock(from)], [to, clock(to)]];   // too short for round hours
+}
+function drawCurve(el, values, times) {
   const c = (values || []).filter(v => v != null);
+  const axis = $(el.id + "Axis"); axis.hidden = true; axis.replaceChildren();
   if (c.length < 2) { el.setAttribute("hidden", ""); return; }
+  const timed = times && times.length === c.length && times[c.length - 1] > times[0], t0 = timed ? times[0] : 0, t1 = timed ? times[c.length - 1] : c.length - 1;
+  const X = t => (t - t0) / (t1 - t0) * 100, ticks = timed ? timeTicks(t0, t1) : [];
   const lo = Math.min(...c), span = (Math.max(...c) - lo) || 1;
-  const pts = c.map((v, i) => `${(i / (c.length - 1) * 100).toFixed(2)},${(38 - (v - lo) / span * 36).toFixed(2)}`).join(" ");
-  el.innerHTML = `<polyline points="${pts}" fill="none" stroke="var(--accent)" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
+  const pts = c.map((v, i) => `${X(timed ? times[i] : i).toFixed(2)},${(38 - (v - lo) / span * 36).toFixed(2)}`).join(" ");
+  el.innerHTML = ticks.map(([t]) => `<line x1="${X(t).toFixed(2)}" x2="${X(t).toFixed(2)}" y1="0" y2="40" stroke="var(--line)" stroke-width="1" vector-effect="non-scaling-stroke"/>`).join("") + `<polyline points="${pts}" fill="none" stroke="var(--accent)" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
   el.removeAttribute("hidden");
+  for (const [t, text] of ticks) {
+    const s = document.createElement("span"), x = X(t); s.textContent = text; axis.append(s);
+    s.style.left = x + "%"; s.style.transform = `translateX(${x < 7 ? 0 : x > 93 ? -100 : -50}%)`;
+  }
+  axis.hidden = !ticks.length;
 }
 const closedRows = (trades, isShort) => trades.map(t => [t.coin, `${Number(t.net_pct).toFixed(2)}% · ${signed(t.pnl_gbp)}`, t.pnl_gbp < 0 ? "down" : "up",
   `Closed ${when(t.exit_ts)}`, {short:isShort, coin:t.coin, at:t.exit_ts, done:t}]);
@@ -368,7 +392,7 @@ function openRun(r, isShort) {
   if (r.left_open) facts.push(["Still open when it ended", String(r.left_open)]);
   rows($("runFacts"), facts, "");
   const fill = d => {
-    drawCurve($("runCurve"), d && d.curve);
+    drawCurve($("runCurve"), d && d.curve, d && d.curve_min);
     const last = d && d.rules.length ? d.rules[d.rules.length - 1] : null, lists = last ? ruleLists(last.params, isShort) : [[], []], more = d ? d.rules.length - 1 : 0;
     ruleGroup($("runIn"), (more > 0 ? "Last rules it used: " : "") + (isShort ? (more > 0 ? "shorted when" : "Shorted when") : more > 0 ? "bought when" : "Bought when"), lists[0]);
     ruleGroup($("runOut"), isShort ? "Bought back at whichever came first" : "Sold at whichever came first", lists[1]);
@@ -383,20 +407,20 @@ function openRun(r, isShort) {
 }
 $("runClose").onclick = () => $("run").close();
 $("run").onclick = e => { if (e.target === $("run")) $("run").close(); };
-async function loadRuns() {                       // only when a tab is opened, as past runs don't change
-  const wanted = short;
+async function loadRuns(wanted) {                 // only when the tab is opened, as past runs don't change
+  const el = $(wanted ? "runsShort" : "runsLong");
   try {
     const list = await rpc("app_runs", {p_short:wanted});
-    if (wanted !== short) return;
-    rows($("runs"), list.map(r => [`Run ${r.run}`, `${money(r.equity)} · ${signed(r.equity - r.reserve)}`, r.equity < r.reserve ? "down" : "up",
+    rows(el, list.map(r => [`Run ${r.run}`, `${money(r.equity)} · ${signed(r.equity - r.reserve)}`, r.equity < r.reserve ? "down" : "up",
       `${when(r.started)} to ${when(r.ended)}\n${r.trades} trade${r.trades === 1 ? "" : "s"} closed`, () => openRun(r, wanted)]), "None yet");
-  } catch (e) { if (wanted === short) { $("runs").className = "mute"; $("runs").textContent = "Couldn't load the past runs."; } }
+  } catch (e) { el.className = "mute"; el.textContent = "Couldn't load the past runs. Check your connection and reopen."; }
 }
 async function load() {
-  const wanted = short;
+  if (view === "past") return;
+  const wanted = short, tab = view;
   try {
     const s = await rpc(wanted ? "app_short_summary" : "app_summary");
-    if (wanted !== short) return;                  // the other tab was tapped while this was loading
+    if (tab !== view) return;                      // another tab was tapped while this was loading
     $("accountTitle").textContent = short ? "Shorting paper account" : "Paper account";
     const age = s.latest_data ? Math.round((Date.now() - new Date(s.latest_data)) / 60000) : null;
     $("fresh").textContent = age === null ? "No price data yet" : `Latest prices ${when(s.latest_data)}` + (age > 60 ? " – collector looks stopped" : "");
@@ -412,7 +436,7 @@ async function load() {
     const why = s.status === "aborted" ? s.abort_reason : s.status === "buying_stopped" ? s.buy_stop_reason : "";
     $("status").textContent = (short ? "Shorting recommender: " : "Recommender: ") + (short && s.status === "buying_stopped" ? "shorting stopped" : s.status.replace("_", " ")) + (why ? " – " + why : "");
     $("status").className = ["aborted","buying_stopped","paused"].includes(s.status) ? "warn" : "mute";
-    drawCurve($("curve"), s.curve);
+    drawCurve($("curve"), s.curve, s.curve_min);
     showRules(s);
     const openItems = s.open.map(p => {
       const live = p.stake && p.value != null;                               // at the coin's latest price
@@ -425,10 +449,10 @@ async function load() {
     rows($("open"), openItems, "None"); refreshTrade(openItems.map(x => x[4]));
     showTrades(s, wanted);
     rows($("events"), s.events.map(e => [NAMES[e.kind] || e.kind, when(e.ts)]), "None yet");
-    document.querySelectorAll("section").forEach(x => x.hidden = false);
+    document.querySelectorAll("section:not(.past)").forEach(x => x.hidden = false);
     $("ask").hidden = !showAsk(s);
     $("peakAsk").hidden = !showPeak(s);
-  } catch (e) { if (wanted !== short) return; $("fresh").textContent = "Couldn't load. Check your connection and reopen."; $("fresh").className = "down"; }
+  } catch (e) { if (tab !== view) return; $("fresh").textContent = "Couldn't load. Check your connection and reopen."; $("fresh").className = "down"; }
 }
 const b64 = s => Uint8Array.from(atob((s + "=".repeat((4 - s.length % 4) % 4)).replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
 const say = t => $("alertText").textContent = t;
@@ -461,14 +485,18 @@ async function setupAlerts() {
     show(false); say("Alerts are off for this phone.");
   };
 }
-function show(s) {
-  short = s; history.replaceState(null, "", s ? "#shorting" : location.pathname);
-  $("tabLong").setAttribute("aria-selected", !s); $("tabShort").setAttribute("aria-selected", s);
-  document.querySelectorAll("section:not(#alerts)").forEach(x => x.hidden = true);   // never show one tab's figures under the other
-  $("fresh").textContent = "Loading…"; $("runs").replaceChildren(); load(); loadRuns();
+function show(tab) {
+  view = tab; short = tab === "short";
+  history.replaceState(null, "", {short:"#shorting", past:"#past"}[tab] || location.pathname);
+  for (const [id, v] of [["tabLong", "long"], ["tabShort", "short"], ["tabPast", "past"]]) $(id).setAttribute("aria-selected", v === tab);
+  document.querySelectorAll("section:not(#alerts)").forEach(x => x.hidden = true);   // never show one tab's figures under another
+  $("alerts").hidden = tab === "past"; $("fresh").className = "mute";
+  if (tab !== "past") { $("fresh").textContent = "Loading…"; load(); return; }
+  $("fresh").textContent = "Each restart with a fresh reserve starts a new run. Tap an earlier one to look through it.";
+  document.querySelectorAll(".past").forEach(x => x.hidden = false); loadRuns(false); loadRuns(true);
 }
-$("tabLong").onclick = () => show(false); $("tabShort").onclick = () => show(true);
-show(short); setInterval(load, 60000);
+$("tabLong").onclick = () => show("long"); $("tabShort").onclick = () => show("short"); $("tabPast").onclick = () => show("past");
+show(view); setInterval(load, 60000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
 setupAlerts().catch(() => say("Alerts aren't available in this browser."));
 </script>
