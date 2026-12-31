@@ -945,13 +945,15 @@ def set_places(acct, slots):
 
 
 def advance_account(acct, close, spreads, schedule, floor_pct=0.0, basis="start",
-                    action="close_all", forced_abort_ts=None, stop_buy_pct=0.0, stop_buy_basis="start"):
+                    action="close_all", forced_abort_ts=None, stop_buy_pct=0.0, stop_buy_basis="start",
+                    close_asked=None):
     """Process every bar after acct["last_ts"] and return (account, closed_trades, equity_points).
 
     Rules with side "short" sell borrowed coins and buy them back; everything else works the same.
     close must include some bars BEFORE the first new bar (2 hours is plenty) so streaks
     and gains can be measured. Open positions keep the exit rules and the stake they were bought with.
     A new stake is reserve / slots, and is only placed if the money is not already in other coins.
+    close_asked = {(coin, entry_ts): when} closes those positions at the first price saved after that moment.
     The input account is not modified.
     """
     acct = copy.deepcopy(acct)
@@ -1009,6 +1011,8 @@ def advance_account(acct, close, spreads, schedule, floor_pct=0.0, basis="start"
 
     new_trades, points = [], []
     forced = pd.Timestamp(forced_abort_ts) if forced_abort_ts is not None else None
+    # a bar is stamped with its start and its close is 5 minutes later, so this never uses a price from before the request
+    asked = {k: bar_at(pd.Timestamp(v) - pd.Timedelta(minutes=5), "right") for k, v in (close_asked or {}).items()}
 
     def finish(pos, t, why):
         net = (mark(pos, t) - 1) * 100
@@ -1044,6 +1048,8 @@ def advance_account(acct, close, spreads, schedule, floor_pct=0.0, basis="start"
                 why = "streak broke"
             elif q["max_hold"] and pos["held"] >= q["max_hold"]:
                 why = "max hold"
+            if t >= asked.get((pos["coin"], pos["entry_ts"]), n):
+                why = "manual close"
             if why:
                 finish(pos, t, why)
             else:

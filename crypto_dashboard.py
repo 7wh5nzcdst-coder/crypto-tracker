@@ -1311,6 +1311,30 @@ def _recommender_view(prefix, short=False):
                 st.dataframe(op[["coin", "entry_ts", "starting value £", "value now £", "entry_px", "latest price", "held", "streak", "gain"]].rename(
                     columns={"held": "bars held", "gain": "signal gain %"}).round(5), use_container_width=True, hide_index=True)
                 st.caption("Value now is what the position would be worth if closed at the coin's latest price, after costs.")
+                if s["status"] in ("running", "paused", "buying_stopped"):
+                    asked = store.close_requests()
+                    going = [o["coin"] for o in acct["open"] if (o["coin"], o["entry_ts"]) in asked]
+                    if going:
+                        st.info(f"Closing {', '.join(going)} at the next price, usually within half an hour.")
+                    left = {f"{o['coin']} (since {_uk(o['entry_ts']):%d %b %H:%M})": o for o in acct["open"] if o["coin"] not in going}
+                    if left:
+                        x1, x2 = st.columns([3, 1], vertical_alignment="bottom")
+                        pick = x1.selectbox("Close a coin by hand", list(left), index=None, placeholder="Choose a coin", key=f"{prefix}_close_pick")
+                        if x2.button("Close it", disabled=pick is None, key=f"{prefix}_close"):
+                            auto.close_position(store, left[pick]["coin"], left[pick]["entry_ts"])
+                            st.rerun()
+                        st.caption("It closes at the first price saved after you press the button, so the result can differ from the value above.")
+            with st.expander("PIN for closing coins from your phone"):
+                st.write("Your Home Screen page can be opened by anyone with its address, so closing a coin there needs this PIN. "
+                         "One PIN covers both buying and shorting. Setting a new one replaces the old one.")
+                pin = st.text_input("New PIN (6 to 12 digits)", type="password", max_chars=12, key=f"{prefix}_pin")
+                if st.button("Save PIN", disabled=not pin, key=f"{prefix}_pin_save"):
+                    if pin.isascii() and pin.isdigit() and len(pin) >= 6:
+                        with get_engine().begin() as conn:
+                            conn.execute(text("SELECT app_set_pin(:p)"), {"p": pin})
+                        st.success("PIN saved. Your phone asks for it the first time you close a coin.")
+                    else:
+                        st.error("Use 6 to 12 digits, with nothing else.")
 
             with st.expander("Event log"):
                 ev = store.events()

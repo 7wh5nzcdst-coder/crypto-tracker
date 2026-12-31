@@ -37,6 +37,9 @@ dialog::backdrop{background:rgba(0,0,0,.5)}html:has(dialog[open]){overflow:hidde
 .sheetTop{position:sticky;top:0;z-index:1;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 16px;background:var(--card);border-bottom:1px solid var(--line)}
 .sheetTop h2{margin:0;font-size:18px;color:var(--fg);text-transform:none;letter-spacing:0;overflow-wrap:anywhere}.sheetTop button{width:auto;padding:8px 14px}
 .sheetBody{padding:14px 16px calc(env(safe-area-inset-bottom) + 20px)}
+#closeBox{margin:12px 0 4px;display:grid;gap:8px}#closeForm{display:grid;gap:8px}#closeForm[hidden],#closeBox[hidden],#closeBox [hidden]{display:none}
+button.line{background:none;color:var(--down);border:1px solid var(--line)}
+#closePin{font:inherit;width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
 </style>
 </head>
 <body>
@@ -57,12 +60,16 @@ dialog::backdrop{background:rgba(0,0,0,.5)}html:has(dialog[open]){overflow:hidde
   <section><h2>Closed trades</h2><div id="totals" class="mute"></div><div id="trades" class="mute">None yet</div></section>
   <section><h2>Events</h2><div id="events" class="mute">None yet</div></section>
   <dialog id="trade" aria-labelledby="tradeCoin">
-    <div class="sheetTop"><h2 id="tradeCoin"></h2><button id="tradeClose" class="quiet">Close</button></div>
+    <div class="sheetTop"><h2 id="tradeCoin"></h2><button id="tradeClose" class="quiet">Done</button></div>
     <div class="sheetBody"><div id="tradeResult" class="big"></div><div id="tradeWhy"></div><div id="tradeFacts" style="margin-top:8px"></div>
+      <div id="closeBox"><div id="closeText"></div>
+        <button id="closeAsk" class="line">Close this position</button>
+        <form id="closeForm" hidden><input id="closePin" type="password" inputmode="numeric" autocomplete="off" maxlength="12" placeholder="PIN" aria-label="PIN">
+          <button id="closeYes">Yes, close it</button><button id="closeNo" type="button" class="quiet">Keep it open</button></form></div>
       <h3 id="tradePathTitle"></h3><div id="tradePath" class="path"></div>
       <div id="tradeIn"></div><div id="tradeOut"></div><div id="tradeRules" class="mute"></div></div>
   </dialog>
-  <div class="mute">View only. Paper trading, no real money.</div>
+  <div class="mute">Paper trading, no real money.</div>
 </main>
 <script>
 const URL_ = "https://yferrczkajcvkukizect.supabase.co";
@@ -152,6 +159,7 @@ function openTrade(trade, refresh) {               // the pop-up for a closed tr
   };
   const draw = () => { fill(paths[key]); drawPath(box, trade, paths[key]); };
   if (!pop.open) pop.showModal();
+  showClose(trade, refresh);
   if (!refresh) pop.scrollTop = 0;
   if (paths[key]) { draw(); if (t) return; }        // a closed trade's prices don't change
   else { fill(null); if (!refresh) box.textContent = t ? "Loading prices and rules…" : "Loading prices…"; }
@@ -159,13 +167,47 @@ function openTrade(trade, refresh) {               // the pop-up for a closed tr
     .then(d => { paths[key] = d || {points:[]}; if (pop.open && pop.dataset.key === key) draw(); })
     .catch(() => { if (pop.dataset.key === key && !paths[key]) box.textContent = `Couldn't load the prices${t ? " and rules" : ""}. Close this and try again.`; });
 }
+const CLOSE_SAYS = {no_pin:"Set a PIN first. On your dashboard, open the recommender's page and find \"PIN for closing coins from your phone\".",
+  wrong_pin:"That PIN isn't right. Try again.", locked:"Too many wrong PINs. Try again in an hour, or close it on your dashboard.",
+  not_open:"This position has already closed, or the recommender isn't running."};
+const asked = new Set();                          // closes sent from this phone that the next refresh may not show yet
+const pinStore = v => { try { if (v === undefined) return localStorage.getItem("closePin") || ""; v ? localStorage.setItem("closePin", v) : localStorage.removeItem("closePin"); } catch (e) {} return ""; };
+let closing = null;                               // the position the close button is for
+function showClose(trade, refresh) {
+  const o = trade.now, sent = o && (trade.closing || asked.has(tradeKey(trade)));
+  $("closeBox").hidden = !o || !trade.canClose; closing = o ? trade : null;
+  if (refresh && !sent) return;                   // don't disturb a PIN being typed
+  $("closeForm").hidden = true; $("closeAsk").hidden = !!sent; $("closePin").value = "";
+  $("closeText").textContent = sent ? "Closing. It closes at the next saved price, usually within half an hour." : "";
+}
+$("closeAsk").onclick = () => {
+  $("closeAsk").hidden = true; $("closeForm").hidden = false; $("closePin").hidden = !!pinStore();
+  $("closeText").textContent = "Close it now? It closes at the next saved price, usually within half an hour, so the result can differ from the one above.";
+};
+$("closeNo").onclick = () => showClose(closing);
+$("closeForm").onsubmit = async e => {
+  e.preventDefault();
+  const trade = closing, pin = pinStore() || $("closePin").value.trim(), say = t => { if (closing && tradeKey(closing) === tradeKey(trade)) $("closeText").textContent = t; };
+  if (!pin) { say("Enter your PIN."); return; }
+  $("closeYes").disabled = true;
+  try {
+    const r = await rpc("app_close", {p_short:trade.short, p_coin:trade.coin, p_at:trade.at, p_pin:pin});
+    if (r === "ok") { pinStore(pin); asked.add(tradeKey(trade)); if (closing && tradeKey(closing) === tradeKey(trade)) showClose(trade); }
+    else {
+      if (r === "wrong_pin" || r === "no_pin") { pinStore(""); $("closePin").hidden = false; $("closePin").value = ""; }
+      say(CLOSE_SAYS[r] || "That didn't work. Try again.");
+    }
+  } catch (err) { say("Couldn't send that. Check your connection and try again."); }
+  $("closeYes").disabled = false;
+};
 $("tradeClose").onclick = () => $("trade").close();
 $("trade").onclick = e => { if (e.target === $("trade")) $("trade").close(); };   // a tap outside the pop-up
 function refreshTrade(open) {                      // keep an open position's pop-up up to date
   const pop = $("trade"), key = pop.dataset.key;
   if (!pop.open || pop.dataset.kind !== "open") return;
   const now = open.find(x => tradeKey(x) === key);
-  if (now) openTrade(now, true); else $("tradeWhy").textContent = "This has now closed. Its result is under Closed trades.";
+  if (now) { openTrade(now, true); return; }
+  $("closeBox").hidden = true; closing = null; $("tradeWhy").textContent = "This has now closed. Its result is under Closed trades.";
 }
 function rows(el, items, empty) {
   el.replaceChildren(); el.className = items.length ? "" : "mute";
@@ -182,6 +224,7 @@ let short = location.hash === "#shorting";      // which recommender the page is
 const NAMES = {abort:"Abort: closed everything", buy_stop:"New trades stopped", start:"Started", stop:"Stopped", pause:"Paused", resume:"Resumed", resume_buying:"New trades resumed", data_gap:"Data gap"};
 const WHY = {"stop loss":["Stop loss: the price fell too far", "Stop loss: the price rose too far"], "take profit":["Reached its profit target", "Reached its profit target"],
   "streak broke":["The price stopped rising", "The price stopped falling"], "max hold":["Held for the longest time allowed", "Held for the longest time allowed"],
+  "manual close":["You closed it by hand", "You closed it by hand"],
   abort:["Everything was closed by an abort", "Everything was closed by an abort"]};
 const closedWhy = (reason, isShort) => WHY[reason] ? WHY[reason][isShort ? 1 : 0] : reason ? "Reason: " + reason : "Reason not recorded";
 const SOURCES = {auto:"Chosen automatically", manual:"Locked rules", relaxed:"Chosen by you, with relaxed safety checks", resume:"Resumed after a pause"};
@@ -298,8 +341,9 @@ async function load() {
       const live = p.stake && p.value != null;                               // at the coin's latest price
       const mark = live ? p.value / p.stake : p.last_mark, net = mark == null ? null : (mark - 1) * 100;   // after costs if closed now
       return [p.coin, net === null ? "–" : `${net.toFixed(2)}%`, net === null ? "mute" : net < 0 ? "down" : "up",
-        `Since ${when(p.entry_ts)}` + (live ? `\nStarted at ${money(p.stake)} · now ${money(p.value)}` : ""),
-        {short:wanted, coin:p.coin, at:p.entry_ts, now:p, net}];
+        `Since ${when(p.entry_ts)}` + ((s.closing || []).some(c => c.coin === p.coin && c.entry_ts === p.entry_ts) ? " · closing" : "") + (live ? `\nStarted at ${money(p.stake)} · now ${money(p.value)}` : ""),
+        {short:wanted, coin:p.coin, at:p.entry_ts, now:p, net, canClose:!["stopped", "aborted"].includes(s.status),
+         closing:(s.closing || []).some(c => c.coin === p.coin && c.entry_ts === p.entry_ts)}];
     });
     rows($("open"), openItems, "None"); refreshTrade(openItems.map(x => x[4]));
     const n = s.totals ? s.totals.trades : s.trades.length;

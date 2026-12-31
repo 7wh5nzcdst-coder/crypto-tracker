@@ -217,6 +217,9 @@ class MemoryAutoStore:
     def last_event(self, kind):
         return next((e for e in reversed(self.events()) if e["kind"] == kind), None)
 
+    def close_requests(self):
+        return {(e["payload"]["coin"], e["payload"]["entry_ts"]): e["ts"] for e in reversed(self.events()) if e["kind"] == "close"}
+
     def rules_since(self, after):
         ev = [e for e in self.events() if e["kind"] == "set_params"]
         first = max((e["n"] for e in ev if pd.Timestamp(e["ts"]) <= after), default=0)
@@ -325,6 +328,12 @@ class SqlAutoStore:
             r = conn.execute(self.text("SELECT n, ts, kind, payload FROM auto_events WHERE kind = :k ORDER BY n DESC LIMIT 1"),
                              {"k": kind}).fetchone()
         return None if r is None else {"n": r[0], "ts": r[1], "kind": r[2], "payload": json.loads(r[3])}
+
+    def close_requests(self):
+        """{(coin, entry_ts): when} for the positions you asked to close by hand (the latest 500)."""
+        with self.engine.begin() as conn:
+            rows = conn.execute(self.text("SELECT ts, payload FROM auto_events WHERE kind = 'close' ORDER BY n DESC LIMIT 500")).fetchall()
+        return {(p["coin"], p["entry_ts"]): ts for ts, p in ((r[0], json.loads(r[1])) for r in rows)}
 
     def rules_since(self, after):
         """The rule changes that matter from `after` on, without reading the whole event log."""
@@ -704,6 +713,18 @@ def abort_now(store, now=None, reason="manual abort"):
         store.put_settings(s)
         store.add_event("abort", {"reason": reason, "manual": True}, now)
     return s
+
+
+def close_position(store, coin, entry_ts, now=None):
+    """Ask for one open position to be closed. The next update closes it at the first price saved after this moment."""
+    s, acct = store.get_settings(), store.get_account()
+    if not s or s["status"] in ("stopped", "aborted") or not acct:
+        return False
+    if not any(o["coin"] == coin and o["entry_ts"] == entry_ts for o in acct["open"]):
+        return False
+    if (coin, entry_ts) not in store.close_requests():
+        store.add_event("close", {"coin": coin, "entry_ts": entry_ts}, _utc(now))
+    return True
 
 
 def resume_buying(store, now=None):
@@ -1217,6 +1238,7 @@ def step(store, load_close, load_spreads, now=None, force_retune=False, log=prin
     acct2, trades, points = advance_account(
         acct, close, load_spreads(held | buyable), sched, sell_pct, sell_basis, "close_all",
         forced_abort_ts=s["abort_ts"], stop_buy_pct=stop_pct, stop_buy_basis=stop_basis,
+        close_asked=store.close_requests() if held else None,
     )
     run = int(s["run_id"])
     store.add_trades(run, trades)
