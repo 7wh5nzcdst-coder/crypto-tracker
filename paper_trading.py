@@ -60,6 +60,8 @@ class Params:
     max_gain: float = 5.0            # skip streaks already up more than this %
     btc_filter: str = "any"          # any | rising | not_rising (same period)
     entry_delay: int = 0             # bars to wait after the signal before buying
+    rise_bars: int = 0               # 0 = the gain is over an unbroken run of rises. Otherwise it is measured from the lowest
+                                     # price in this many bars before, dips allowed, and min_streak is not used
     # --- exit: sell at the FIRST of these (0 = switched off)
     take_profit: float = 3.0         # % NET gain since buying, after spread and fees
     stop_loss: float = 2.0           # % loss since buying
@@ -133,6 +135,8 @@ def failed_check(p, bars, net, last):
 def _long_only(p):
     if p.side != "long":
         raise ValueError("this replay only supports buying; shorts run through fast_trades and advance_account")
+    if p.rise_bars:
+        raise ValueError("this replay only supports unbroken runs of rises")
 
 
 def pick_universe(close, low, high, max_flat, min_price=0.0):
@@ -563,10 +567,42 @@ def prepare(close, coins):
         if btc is not None:
             with np.errstate(divide="ignore", invalid="ignore"):
                 bg = (btc / btc[start] - 1) * 100
+            d["btc"] = btc
             d["btc_up"] = bg > 0
             d["btc_not_up"] = bg <= 0
         cache[coin] = d
     return cache
+
+
+def rise_from_low(c, bars):
+    """% each price is above the lowest price of the bars before it (nan until a price exists)."""
+    low = c.copy()
+    for k in range(1, min(int(bars), len(c) - 1) + 1):
+        low[k:] = np.fmin(low[k:], c[:-k])
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return (c / low - 1) * 100
+
+
+def entry_signal(d, p):
+    """(bars where the opening rules are met, % gain they were judged on) for one coin of prepare()."""
+    if p.rise_bars:
+        key = ("rise", int(p.rise_bars))
+        if key not in d:
+            d[key] = rise_from_low(d["c"], p.rise_bars)
+        gain = d[key]
+        cond = (gain >= p.min_gain) & (gain <= p.max_gain)
+        if p.btc_filter != "any" and "btc" in d:
+            b, k = d["btc"], int(p.rise_bars)
+            change = np.full(len(b), np.nan)
+            change[k:] = b[k:] - b[:-k]
+            cond &= (change > 0) if p.btc_filter == "rising" else (change <= 0)
+        return cond, gain
+    cond = (d["streak"] >= p.min_streak) & (d["gain"] >= p.min_gain) & (d["gain"] <= p.max_gain) & d["valid"]
+    if p.btc_filter == "rising" and "btc_up" in d:
+        cond &= d["btc_up"]
+    elif p.btc_filter == "not_rising" and "btc_not_up" in d:
+        cond &= d["btc_not_up"]
+    return cond, d["gain"]
 
 
 def fast_trades(cache, spreads, p):
@@ -575,11 +611,7 @@ def fast_trades(cache, spreads, p):
     fee = p.fee_pct / 100
     for coin, d in cache.items():
         c, n = d["c"], len(d["c"])
-        cond = (d["streak"] >= p.min_streak) & (d["gain"] >= p.min_gain) & (d["gain"] <= p.max_gain) & d["valid"]
-        if p.btc_filter == "rising" and "btc_up" in d:
-            cond &= d["btc_up"]
-        elif p.btc_filter == "not_rising" and "btc_not_up" in d:
-            cond &= d["btc_not_up"]
+        cond = entry_signal(d, p)[0]
         cands = np.flatnonzero(cond)
         if not len(cands):
             continue
@@ -860,11 +892,7 @@ def run_account(close, spreads, schedule, start_ts, reserve, slots, floor_pct=0.
             d = cache.get(coin)
             if d is None:
                 continue
-            cond = (d["streak"] >= p.min_streak) & (d["gain"] >= p.min_gain) & (d["gain"] <= p.max_gain) & d["valid"]
-            if p.btc_filter == "rising" and "btc_up" in d:
-                cond &= d["btc_up"]
-            elif p.btc_filter == "not_rising" and "btc_not_up" in d:
-                cond &= d["btc_not_up"]
+            cond = entry_signal(d, p)[0]
             cond[:a] = False                         # the rule only acts on bars after it was set
             for sig in np.flatnonzero(cond):
                 e = int(sig) + p.entry_delay
@@ -938,7 +966,7 @@ def run_account(close, spreads, schedule, start_ts, reserve, slots, floor_pct=0.
                 open_pos.append({
                     "coin": coin, "e": t, "x": x, "why": why, "is_open": why == "open", "c": c,
                     "entry": c[t], "sp": spreads.get(coin, p.default_spread_pct) / 100, "fee": p.fee_pct / 100,
-                    "streak": int(cache[coin]["streak"][sig]), "gain": float(cache[coin]["gain"][sig]),
+                    "streak": int(cache[coin]["streak"][sig]), "gain": float(entry_signal(cache[coin], p)[1][sig]),
                 })
 
         eq = reserve + realised + sum(stake * (mark(p_, t) - 1) for p_ in open_pos)   # 4. value at the bid
@@ -1024,11 +1052,7 @@ def advance_account(acct, close, spreads, schedule, floor_pct=0.0, basis="start"
             d = cache.get(coin)
             if d is None:
                 continue
-            cond = (d["streak"] >= p.min_streak) & (d["gain"] >= p.min_gain) & (d["gain"] <= p.max_gain) & d["valid"]
-            if p.btc_filter == "rising" and "btc_up" in d:
-                cond &= d["btc_up"]
-            elif p.btc_filter == "not_rising" and "btc_not_up" in d:
-                cond &= d["btc_not_up"]
+            cond = entry_signal(d, p)[0]
             cond[:a] = False
             for sig in np.flatnonzero(cond):
                 e = int(sig) + p.entry_delay
@@ -1145,7 +1169,7 @@ def advance_account(acct, close, spreads, schedule, floor_pct=0.0, basis="start"
                 acct["open"].append({
                     "coin": coin, "entry_ts": ts[t].isoformat(), "entry_px": float(d["c"][t]), "params": q.to_dict(),
                     "sp": spreads.get(coin, q.default_spread_pct) / 100, "fee": q.fee_pct / 100,
-                    "nonrise": 0, "held": 0, "streak": int(d["streak"][sig]), "gain": float(d["gain"][sig]),
+                    "nonrise": 0, "held": 0, "streak": int(d["streak"][sig]), "gain": float(entry_signal(d, q)[1][sig]),
                     "source": "auto", "stake": stake,
                 })
                 held.add(coin)

@@ -149,7 +149,8 @@ function openTrade(trade, refresh) {               // the pop-up for a closed tr
       facts.push(["Held for", mins((new Date(t.exit_ts) - new Date(d.entry_ts)) / 300000)], ["Started at", money(d.stake)], ["Finished at", money(d.stake + t.pnl_gbp)]);
     }
     const from = o || d;
-    if (from && from.streak) facts.push([trade.short ? "Shorted after" : "Bought after", `${from.streak} rise${from.streak === 1 ? "" : "s"} in a row, up ${pct(from.gain)}`]);
+    if (from && p && p.rise_bars && from.gain != null) facts.push([trade.short ? "Shorted after" : "Bought after", `a rise of ${pct(from.gain)} within ${mins(p.rise_bars)}`]);
+    else if (from && from.streak) facts.push([trade.short ? "Shorted after" : "Bought after", `${from.streak} rise${from.streak === 1 ? "" : "s"} in a row, up ${pct(from.gain)}`]);
     rows($("tradeFacts"), facts, "");
     const lists = p ? ruleLists(p, trade.short) : [[], []];
     ruleGroup($("tradeIn"), trade.short ? "Rules it was shorted under" : "Rules it was bought under", lists[0]);
@@ -258,8 +259,9 @@ function showTimes(s) {
   $("searchNote").textContent = short ? note.replace("buying is on hold", "shorting is on hold") : note;
 }
 function ruleLists(p, isShort) {                   // the opening and closing rules, in words
-  const buy = [["Rises in a row", `${p.min_streak} or more (${mins(p.min_streak)})`],
-               ["Gain over those rises", p.max_gain >= 100 ? `${pct(p.min_gain)} or more` : `${pct(p.min_gain)} to ${pct(p.max_gain)}`]];
+  const gain = p.max_gain >= 100 ? `${pct(p.min_gain)} or more` : `${pct(p.min_gain)} to ${pct(p.max_gain)}`;
+  const buy = p.rise_bars ? [[`Price rise within ${mins(p.rise_bars)}`, gain]]
+    : [["Rises in a row", `${p.min_streak} or more (${mins(p.min_streak)})`], ["Gain over those rises", gain]];
   if (p.btc_filter !== "any") buy.push(["Bitcoin over the same time", p.btc_filter === "rising" ? "Rising" : "Not rising"]);
   const sell = [];
   if (p.take_profit) sell.push(["Profit after costs reaches", pct(p.take_profit)]);

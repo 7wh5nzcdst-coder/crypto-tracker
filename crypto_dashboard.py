@@ -742,7 +742,7 @@ with tab4:
             st.success(f"In use since {t_set:%d %b %H:%M} (run {a_set['run_id']}): {how}.")
             tbl = pd.DataFrame([{
                 "": "In use",
-                "streak ≥ (bars)": P.min_streak, "gain from %": P.min_gain, "gain to %": P.max_gain, "Bitcoin": P.btc_filter,
+                "streak ≥ (bars)": None if P.rise_bars else P.min_streak, "rise within (bars)": P.rise_bars, "gain from %": P.min_gain, "gain to %": P.max_gain, "Bitcoin": P.btc_filter,
                 "take profit % (net)": P.take_profit, "stop loss %": P.stop_loss, "non-rise bars": P.exit_after_non_rises,
                 "max hold (bars)": P.max_hold, "first check (bars)": P.check_bars, "profit by then %": P.check_profit,
                 "then every (bars)": P.step_bars, "extra profit each time %": P.step_profit, "wait (bars)": P.entry_delay, "min coin price £": P.min_price,
@@ -1223,8 +1223,10 @@ def _recommender_view(prefix, short=False):
                 else:
                     p_ = pay["params"]
                     st.write(
-                        f"Source: **{pay.get('source')}** (set {_uk(set_at):%d %b %H:%M}). {'Short' if short else 'Buy'} when a coin has risen at least "
-                        f"{p_['min_streak']} bars in a row, gaining {p_['min_gain']:g}% to {p_['max_gain']:g}%, Bitcoin: {p_['btc_filter']}. "
+                        f"Source: **{pay.get('source')}** (set {_uk(set_at):%d %b %H:%M}). {'Short' if short else 'Buy'} when a coin has risen "
+                        + (f"{p_['min_gain']:g}% to {p_['max_gain']:g}% above its lowest price of the last {auto.span(p_['rise_bars'])}" if p_.get("rise_bars") else
+                           f"at least {p_['min_streak']} bars in a row, gaining {p_['min_gain']:g}% to {p_['max_gain']:g}%")
+                        + f", Bitcoin: {p_['btc_filter']}. "
                         + (f"{'Buy back' if short else 'Sell'} at any time on a {p_['stop_loss']:g}% loss, or {auto.check_text(p_)}." if p_.get("check_bars") else
                         f"{'Buy back' if short else 'Sell'} at the first of: take profit {p_['take_profit']:g}% net of costs, stop loss {p_['stop_loss']:g}%, "
                         f"{p_['exit_after_non_rises']} non-{'falling' if short else 'rising'} bar(s), or {p_['max_hold']} bars (0 = off).")
@@ -1260,8 +1262,13 @@ def _recommender_view(prefix, short=False):
                         st.rerun()
                 mp = s["manual_params"] or (auto.SHORT_PARAMS if short else {})
                 q1, q2, q3 = st.columns(3)
-                m_streak = q1.number_input("Rising streak of at least (bars)", 1, 30, int(mp.get("min_streak", 4)), key=f"{prefix}_m_streak")
-                m_min = q1.number_input("Streak gain so far at least (%)", 0.0, 100.0, float(mp.get("min_gain", 0.5)), 0.1, key=f"{prefix}_m_min")
+                windowed = short and st.radio(
+                    "Measure the rise", ["window", "run"], index=0 if mp.get("rise_bars") else 1, horizontal=True, key=f"{prefix}_m_rise",
+                    format_func={"window": "Within a set time, dips allowed", "run": "Over rises in a row, without a pause"}.get) == "window"
+                m_rise = 0 if not windowed else q1.number_input(
+                    "Rise within (minutes)", 5, auto.MAX_RISE_BARS * BAR_MIN, int(mp.get("rise_bars") or 12) * BAR_MIN, 5, key=f"{prefix}_m_window")
+                m_streak = 1 if windowed else q1.number_input("Rising streak of at least (bars)", 1, 30, int(mp.get("min_streak", 4)), key=f"{prefix}_m_streak")
+                m_min = q1.number_input("Rise of at least (%)" if windowed else "Streak gain so far at least (%)", 0.0, 100.0, float(mp.get("min_gain", 0.5)), 0.1, key=f"{prefix}_m_min")
                 m_max = q1.number_input("...and no more than (%)", 0.0, 1000.0, float(mp.get("max_gain", 5.0)), 0.5, key=f"{prefix}_m_max")
                 m_btc = q2.selectbox("Bitcoin over the same period", ["any", "rising", "not_rising"],
                                      index=["any", "rising", "not_rising"].index(mp.get("btc_filter", "any")), key=f"{prefix}_m_btc")
@@ -1280,7 +1287,7 @@ def _recommender_view(prefix, short=False):
                 m_hold = 0 if checks_on else q3.number_input("Maximum hold (bars, 0 = off)", 0, 600, int(mp.get("max_hold", 36)), key=f"{prefix}_m_hold")
                 if st.button("Lock these thresholds", key=f"{prefix}_lock"):
                     auto.set_manual(store, Params(
-                        min_streak=int(m_streak), min_gain=float(m_min), max_gain=float(m_max), btc_filter=m_btc,
+                        rise_bars=int(round(m_rise / BAR_MIN)), min_streak=int(m_streak), min_gain=float(m_min), max_gain=float(m_max), btc_filter=m_btc,
                         take_profit=float(m_tp), stop_loss=float(m_sl), exit_after_non_rises=int(m_nr), max_hold=int(m_hold),
                         check_bars=int(round(m_a / BAR_MIN)) if checks_on else 0, check_profit=float(m_y) if checks_on else 0.0,
                         step_bars=int(round(m_c / BAR_MIN)) if checks_on else 0, step_profit=float(m_b) if checks_on else 0.0,

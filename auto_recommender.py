@@ -36,6 +36,7 @@ from paper_trading import (
 )
 
 HISTORY_HOURS = 2    # earlier bars read on each update
+MAX_RISE_BARS = HISTORY_HOURS * 12      # so a rise can be measured over at most this many bars
 
 DEFAULTS = {
     "status": "stopped",             # running | paused | buying_stopped | aborted | stopped
@@ -843,7 +844,8 @@ def rule_text(v, side="long"):
            span(v["max_hold"]) if v.get("max_hold") else ""]
     checks = check_text(v, side)
     btc = {"rising": ", with Bitcoin rising", "not_rising": ", with Bitcoin not rising"}.get(v["btc_filter"], "")
-    return (f"{'short' if side == 'short' else 'buy'} after {n} rise{'s' if n != 1 else ''} in a row adding {gain}{btc}; "
+    rise = f"a rise of {gain} within {span(v['rise_bars'])}" if v.get("rise_bars") else f"{n} rise{'s' if n != 1 else ''} in a row adding {gain}"
+    return (f"{'short' if side == 'short' else 'buy'} after {rise}{btc}; "
             f"{'buy back' if side == 'short' else 'sell'} at " + " or ".join(x for x in out if x)
             + (f"; or {checks}" if checks and any(out) else checks))
 
@@ -1148,6 +1150,7 @@ def _retune(store, s, close, spreads, now, suggest_only=False):
 def manual_params(s):
     """Your own thresholds, with the direction and costs taken from the settings when shorting."""
     p = Params.from_dict(s["manual_params"])
+    p.rise_bars = min(int(p.rise_bars), MAX_RISE_BARS)
     if s.get("side") == "short":
         p.side, p.borrow_pct = "short", float(s["borrow_pct"])
         p.entry_delay, p.fee_pct, p.default_spread_pct = int(s["entry_delay"]), float(s["fee_pct"]), float(s["default_spread_pct"])
