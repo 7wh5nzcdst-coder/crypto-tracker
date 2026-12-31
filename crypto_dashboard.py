@@ -6,14 +6,34 @@ Needs:        DATABASE_URL env var (or Streamlit secret) for the database
               that crypto_to_db.py writes to.
 """
 
+import importlib
 import json
 import os
+import sys
+import threading
 from datetime import timedelta
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import streamlit as st
 from sqlalchemy import create_engine, text
+
+# After an update Streamlit runs the new version of this file but keeps the old copies of the modules below in memory,
+# which used to break pages until a reboot. So load any of them again if its file is newer than the copy in memory.
+_RELOAD = sys.__dict__.setdefault("_crypto_reload_lock", threading.Lock())     # shared by everyone viewing the app
+with _RELOAD:
+    _stale = False
+    for _name in ("paper_trading", "retention", "auto_recommender"):          # auto_recommender uses paper_trading, so it goes last
+        _mod = sys.modules.get(_name)
+        _file = Path(__file__).with_name(_name + ".py").stat().st_mtime_ns
+        if _mod is not None and (_stale or getattr(_mod, "_file_time", None) != _file):
+            _mod, _stale = importlib.reload(_mod), True
+        elif _mod is None:
+            _mod = importlib.import_module(_name)
+        _mod._file_time = _file
+    if _stale:
+        st.cache_resource.clear()                                             # these hold objects made by the old copies
 
 import auto_recommender as auto
 import retention
