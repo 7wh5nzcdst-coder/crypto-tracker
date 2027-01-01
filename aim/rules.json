@@ -1,4 +1,4 @@
 {
-  "short": {"side": "short", "after": "rise", "move_pct": 10, "move_bars": 12, "stop_pct": 15, "trail_pct": 0, "count_from": 0, "count_share": 50, "max_hold": 204, "flat_at_close": false, "wait_bars": 12, "min_turnover": 1000000, "max_spread_pct": 5, "places": 6},
-  "long": {"side": "long", "after": "fall", "move_pct": 10, "move_bars": 102, "stop_pct": 10, "trail_pct": 30, "count_from": 0, "count_share": 50, "max_hold": 6120, "flat_at_close": false, "wait_bars": 102, "min_turnover": 1000000, "max_spread_pct": 5, "places": 12}
+  "short": {"side": "short", "after": "rise", "move_pct": 10, "move_bars": 12, "stop_pct": 15, "trail_pct": 0, "count_from": 0, "count_share": 50, "max_hold": 204, "flat_at_close": false, "wait_bars": 12, "min_turnover": 5000, "max_spread_pct": 45, "places": 6},
+  "long": {"side": "long", "after": "fall", "move_pct": 10, "move_bars": 102, "stop_pct": 10, "trail_pct": 30, "count_from": 0, "count_share": 50, "max_hold": 6120, "flat_at_close": false, "wait_bars": 102, "min_turnover": 5000, "max_spread_pct": 45, "places": 12}
 }

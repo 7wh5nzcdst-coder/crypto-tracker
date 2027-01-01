@@ -1,68 +1,50 @@
 {
  "long": {
-  "lead": "Nearly three years of prices, February 2024 to December 2026, starting with £100 in 12 places. Treat this as an experiment: the profit came from a few big winners, and nearby versions of the rules lost money.",
+  "lead": "Nearly three years of prices, February 2024 to December 2026, starting with £100 in 12 places, without the app's account limits. At a £5,000 daily minimum, the gap between buying and selling prices used up the whole account.",
   "rows": [
    [
     "Paying the full gap",
+    "£0",
+    "down",
+    "270 trades, averaging -20.61%. Under £40 after about 3 months"
+   ],
+   [
+    "If there were no gap",
+    "£86",
+    "down",
+    "660 trades, averaging -0.49%"
+   ],
+   [
+    "Minimum of £1 million, full gap",
     "£122",
     "mute",
-    "217 trades, averaging +1.14%. 28% made a profit"
-   ],
-   [
-    "Paying half the gap",
-    "£150",
-    "mute",
-    "219 trades, averaging +2.49%"
-   ],
-   [
-    "Full gap, without the best 3 trades",
-    "-1.02%",
-    "down",
-    "Average per trade"
-   ],
-   [
-    "The same rules with 6 places",
-    "£25",
-    "down",
-    "Which shares happened to fit decided the result"
-   ],
-   [
-    "Lowest the account fell",
-    "£69",
-    "mute",
-    "Paying the full gap"
+    "217 trades, averaging +1.14%, but -1.02% without the best 3"
    ]
   ],
-  "note": "The gap is a rough estimate from 19 real quotes: about 3% for shares trading £1 million a day and 10% at £100,000. The tests use hourly prices, not 5-minute ones. Shares that have left AIM are missing, which flatters buying. Nothing here checks whether a broker would offer the trade. On daily prices, which go back further, the same kind of rule lost about 6% a trade from 2022 to 2024."
+  "note": "The gap is a rough estimate from 19 real quotes: about 3% for shares trading £1 million a day, 10% at £100,000 and 45% at £5,000. The tests use hourly prices, not 5-minute ones. Shares that have left AIM are missing, which flatters buying. Nothing here checks whether a broker would offer the trade."
  },
  "short": {
-  "lead": "Nearly three years of prices, February 2024 to December 2026, starting with £100 in 6 places. The rules were picked on these same prices, so expect worse.",
+  "lead": "Nearly three years of prices, February 2024 to December 2026, starting with £100 in 6 places, without the app's account limits. At a £5,000 daily minimum, the gap between buying and selling prices used up the whole account.",
   "rows": [
    [
     "Paying the full gap",
+    "£0",
+    "down",
+    "78 shorts, averaging -23.06%. Under £40 after about a week"
+   ],
+   [
+    "If there were no gap",
+    "£179",
+    "mute",
+    "2,319 shorts, averaging +0.27%"
+   ],
+   [
+    "Minimum of £1 million, full gap",
     "£98",
     "mute",
     "126 shorts, averaging -0.08%"
-   ],
-   [
-    "Paying half the gap",
-    "£121",
-    "mute",
-    "126 shorts, averaging +1.01%"
-   ],
-   [
-    "Your crypto rules, full gap",
-    "£0",
-    "down",
-    "60 days of 5-minute prices, 184 shorts averaging -7.42%"
-   ],
-   [
-    "Your crypto rules, if there were no gap",
-    "£381",
-    "mute",
-    "The falls are there, but the gap costs more than they pay"
    ]
   ],
-  "note": "The gap is a rough estimate from 19 real quotes: about 3% for shares trading £1 million a day and 10% at £100,000. The tests use hourly prices, not 5-minute ones. Shares that have left AIM are missing, which flatters buying. Nothing here checks whether a broker would offer the trade."
+  "note": "The gap is a rough estimate from 19 real quotes: about 3% for shares trading £1 million a day, 10% at £100,000 and 45% at £5,000. The tests use hourly prices, not 5-minute ones. Shares that have left AIM are missing, which flatters buying. Nothing here checks whether a broker would offer the trade."
  }
 }

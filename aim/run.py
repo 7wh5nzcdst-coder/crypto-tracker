@@ -134,7 +134,7 @@ def main():
     db, now = create_engine(os.environ["DATABASE_URL"]), int(time.time())
     with db.connect() as c:
         state = dict(c.execute(text("select key, value from aim_state")).all())
-        reqs = c.execute(text("select n, side, action, arg from aim_requests where done_at is null order by n")).all()
+        reqs = c.execute(text("select n, side, action, arg from aim_book_requests where done_at is null order by n")).all()
     names, today = share_list(), datetime.now(timezone.utc).date().isoformat()
     least = min(Rules.of((state.get(f"{x}_settings") or {}).get("rules") or DEFAULT[x]).min_turnover for x in SIDES)
     wl = state.get("watch") or {}
@@ -156,12 +156,12 @@ def main():
             c.execute(put, {"k": f"{side}_settings", "v": json.dumps(s)})
             c.execute(put, {"k": f"{side}_account", "v": json.dumps(acct)})
             for d in done:
-                c.execute(text("insert into aim_trades (side, run, ticker, entry_ts, exit_ts, net_pct, pnl_gbp, reason, detail) "
+                c.execute(text("insert into aim_book_trades (side, run, ticker, entry_ts, exit_ts, net_pct, pnl_gbp, reason, detail) "
                                "values (:s, :r, :t, :a, :b, :n, :p, :w, cast(:d as jsonb)) on conflict do nothing"),
                           {"s": side, "r": s["run"], "t": d["ticker"], "a": iso(d["entry_ts"]), "b": iso(d["exit_ts"]), "n": d["net_pct"],
                            "p": d["pnl_gbp"], "w": d["reason"], "d": json.dumps(d)})
             if curve:
-                c.execute(text("insert into aim_equity (side, run, ts, equity, open_count) values (:s, :r, :t, :e, :o) "
+                c.execute(text("insert into aim_book_values (side, run, ts, equity, open_count) values (:s, :r, :t, :e, :o) "
                                "on conflict (side, run, ts) do update set equity = excluded.equity, open_count = excluded.open_count"),
                           [{"s": side, "r": s["run"], "t": iso(t), "e": e, "o": o} for t, e, o in curve])
             for kind, reason in events:
@@ -169,7 +169,7 @@ def main():
                           {"s": side, "r": s["run"], "t": iso(now), "k": kind, "w": reason})
             print(f"{side} {s['status']}: {len(data)} shares, {len(curve)} new bars, {len(done)} closed, {len(acct['open'])} open")
         if reqs:
-            c.execute(text("update aim_requests set done_at = now() where n = any(:n)"), {"n": [r[0] for r in reqs]})
+            c.execute(text("update aim_book_requests set done_at = now() where n = any(:n)"), {"n": [r[0] for r in reqs]})
 
 
 if __name__ == "__main__":
