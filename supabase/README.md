@@ -13,4 +13,4 @@ Migration `app_open_values` (see `app_open_values.sql`) added starting and curre
 Migration `app_curve_times` (see `app_curve_times.sql`) added `curve_min` (the time of each chart point) to both summaries.
 Migration `app_summary_last_search` added `search` (time and outcome of the last re-tune).
 
-The AIM shorting app has its own objects in `aim.sql` (see `aim/README.md`).
+The AIM app has its own objects in `aim.sql` (see `aim/README.md`).
