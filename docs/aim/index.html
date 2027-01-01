@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>AIM shorting</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-title" content="AIM shorts">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f3f5f4">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#101514">
+<style>
+:root{--bg:#f3f5f4;--card:#fff;--fg:#14201d;--mute:#5c6b67;--line:#dde3e1;--accent:#1d4ed8;--up:#13773d;--down:#b42318;--warn:#8a5a00}
+@media (prefers-color-scheme:dark){:root{--bg:#101514;--card:#19211f;--fg:#e8eeec;--mute:#94a5a0;--line:#2b3633;--accent:#8ab4ff;--up:#5ed58c;--down:#ff8a7a;--warn:#f0b954;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.45 -apple-system,system-ui,sans-serif;
+ padding:calc(env(safe-area-inset-top) + 16px) max(16px,env(safe-area-inset-right)) calc(env(safe-area-inset-bottom) + 24px) max(16px,env(safe-area-inset-left))}
+main{max-width:520px;margin:auto;display:grid;gap:12px}
+h1{font-size:22px;margin:0}h3{font-size:14px;margin:12px 0 2px}h2{font-size:13px;margin:0 0 8px;color:var(--mute);text-transform:uppercase;letter-spacing:.06em}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;min-width:0}
+.big{font-size:34px;font-weight:700;font-variant-numeric:tabular-nums}
+.row{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-top:1px solid var(--line);font-variant-numeric:tabular-nums}
+.row:first-of-type{border-top:0}section[hidden]{display:none}.row span:last-child{white-space:nowrap;text-align:right}.mute{color:var(--mute);font-size:14px}.up{color:var(--up)}.down{color:var(--down)}.warn{color:var(--warn)}
+button{font:inherit;font-weight:600;width:100%;padding:12px;border-radius:10px;border:0;background:var(--accent);color:var(--bg)}
+.tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding:4px;background:var(--card);border:1px solid var(--line);border-radius:12px}
+.tabs button{padding:9px 4px;background:none;color:var(--mute)}.tabs button[aria-selected=true]{background:var(--accent);color:var(--bg)}
+button.quiet{background:none;color:var(--mute);font-weight:400}
+svg{width:100%;height:64px;display:block}svg[hidden]{display:none}.axis{position:relative;height:18px;font-size:12px;color:var(--mute);font-variant-numeric:tabular-nums}.axis[hidden]{display:none}.axis span{position:absolute;white-space:nowrap}
+button.row{background:none;color:inherit;font-weight:400;text-align:left;border-radius:0;padding:6px 0;border-top:1px solid var(--line);cursor:pointer}
+button.row:first-of-type{border-top:0}button.row>span:first-child{flex:1;min-width:0}
+button.row::after{content:"";flex:none;width:7px;height:7px;margin:8px 4px 0 0;border:solid var(--mute);border-width:0 2px 2px 0;transform:rotate(-45deg)}
+.path{padding:2px 0 12px}.path svg{height:auto;touch-action:pan-y}.path text{fill:var(--mute);font-size:12px}.row .mute{white-space:pre-line}
+dialog{width:min(520px,100%);max-width:none;max-height:88dvh;margin:auto auto 0;padding:0;border:0;border-radius:16px 16px 0 0;background:var(--card);color:var(--fg);overflow:auto;overscroll-behavior:contain}
+dialog::backdrop{background:rgba(0,0,0,.5)}html:has(dialog[open]){overflow:hidden}
+@media (min-width:560px){dialog{margin:auto;border-radius:16px}}
+.sheetTop{position:sticky;top:0;z-index:1;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 16px;background:var(--card);border-bottom:1px solid var(--line)}
+.sheetTop h2{margin:0;font-size:18px;color:var(--fg);text-transform:none;letter-spacing:0;overflow-wrap:anywhere}.sheetTop button{width:auto;padding:8px 14px}
+.sheetBody{padding:14px 16px calc(env(safe-area-inset-bottom) + 20px)}
+#closeBox{margin:12px 0 4px;display:grid;gap:8px}#closeForm{display:grid;gap:8px}#closeForm[hidden],#closeBox[hidden],#closeBox [hidden]{display:none}
+button.line{background:none;color:var(--down);border:1px solid var(--line)}button.plain{color:var(--accent);margin-top:8px}button[hidden]{display:none}
+.pin{font:inherit;width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
+.form{display:grid;gap:8px;margin-top:10px}.form[hidden]{display:none}.two{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <div><h1>AIM shorting</h1><div class="mute" id="fresh">Loading…</div></div>
+  <div class="tabs" role="tablist" aria-label="View"><button role="tab" data-tab="now">Account</button><button role="tab" data-tab="rules">Rules and test</button><button role="tab" data-tab="past">Past runs</button></div>
+  <section data-in="now"><h2>Paper account</h2><div class="big" id="equity">–</div><div id="change" class="mute"></div><div id="status" class="mute"></div>
+    <svg id="curve" viewBox="0 0 100 40" preserveAspectRatio="none" role="img" aria-label="Account value since the start" hidden></svg><div id="curveAxis" class="axis" hidden></div></section>
+  <section data-in="now"><h2>Open shorts</h2><div id="open" class="mute"></div></section>
+  <section data-in="now"><h2>Closed shorts</h2><div id="totals"></div><div id="trades" class="mute" style="margin-top:8px"></div><button id="more" class="line plain" hidden></button></section>
+  <section data-in="now"><h2>Controls</h2><div id="ctlText" class="mute">These need the PIN you set for closing coins. Changes apply at the next update, within about 15 minutes while the market is open.</div>
+    <div class="two"><button id="pause" class="line"></button><button id="restart" class="line">Start again</button></div>
+    <form id="ctl" class="form" hidden><label id="poundsBox">New pretend reserve in pounds<input id="pounds" class="pin" inputmode="numeric" maxlength="6" value="100"></label>
+      <input id="pin" class="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="12" placeholder="PIN" aria-label="PIN"><button id="yes"></button><button type="button" id="no" class="quiet">Cancel</button></form></section>
+  <section data-in="rules"><h2>Current rules</h2><div id="ruleInfo" class="mute"></div><div id="ruleIn"></div><div id="ruleOut"></div></section>
+  <section data-in="rules"><h2>How these rules did on past prices</h2><div id="test" class="mute"></div></section>
+  <section data-in="past"><h2>Past runs</h2><div id="past" class="mute"></div></section>
+  <dialog id="pop" aria-labelledby="popTitle">
+    <div class="sheetTop"><h2 id="popTitle"></h2><button id="popDone" class="quiet">Done</button></div>
+    <div class="sheetBody"><div id="popResult" class="big"></div><div id="popWhy"></div><div id="popFacts" style="margin-top:8px"></div>
+      <button id="popClose" class="line plain" hidden>Close this short</button><h3>Price while it was open</h3><div id="popPath" class="path"></div></div>
+  </dialog>
+  <div class="mute">Paper trading, no real money. Prices are from Yahoo, about 15 minutes late.</div>
+</main>
+<script>
+const URL_ = "https://yferrczkajcvkukizect.supabase.co";
+const KEY = "sb_publishable_8grNkrWXoHfuMtVLHT1U_Q_Wodw_Zvo";   // public key: can only call the app_* functions
+const $ = id => document.getElementById(id);
+async function rpc(name, body) {
+  const r = await fetch(URL_ + "/rest/v1/rpc/" + name, {method:"POST", headers:{apikey:KEY, "Content-Type":"application/json"}, body:JSON.stringify(body || {})});
+  if (!r.ok) throw new Error(r.status);
+  const t = await r.text(); return t ? JSON.parse(t) : null;
+}
+const money = n => "£" + Number(n).toFixed(2), signed = n => (n < 0 ? "-" : "+") + money(Math.abs(n));
+const change = n => (n < 0 ? "-" : "+") + Math.abs(n).toFixed(2) + "%", pct = n => Number(Number(n).toFixed(2)) + "%";
+const pence = n => Number(n).toLocaleString("en-GB", {maximumSignificantDigits:5}) + "p", tone = n => n < 0 ? "down" : "up";
+const when = t => new Date(t).toLocaleString("en-GB", {timeZone:"Europe/London", day:"numeric", month:"short", hour:"2-digit", minute:"2-digit"});
+const held = bars => { const m = bars * 5; return m < 60 ? `${m} min` : `${Number((m / 60).toFixed(1))} hour${m === 60 ? "" : "s"}`; };
+function svgEl(parent, name, attrs, text) {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", name);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text != null) e.textContent = text;
+  parent.append(e); return e;
+}
+function rows(el, items, empty) {
+  el.replaceChildren(); el.className = items.length ? "" : "mute";
+  if (!items.length) { el.textContent = empty; return; }
+  for (const [a, b, cls, sub, trade] of items) {   // trade: what a tap opens, a trade's details or a function
+    const d = document.createElement(trade ? "button" : "div"); d.className = "row";
+    const x = document.createElement("span"), y = document.createElement("span");
+    x.textContent = a; if (sub) { const z = document.createElement("div"); z.className = "mute"; z.textContent = sub; x.append(z); }
+    y.textContent = b; y.className = cls || "mute"; d.append(x, y); el.append(d);
+    if (trade) { d.type = "button"; d.setAttribute("aria-haspopup", "dialog"); d.onclick = trade; }
+  }
+}
+const ukHour = new Intl.DateTimeFormat("en-GB", {timeZone:"Europe/London", hour:"2-digit", hourCycle:"h23"});
+const ukText = (min, o) => new Date(min * 60000).toLocaleString("en-GB", {timeZone:"Europe/London", ...o});
+const clock = min => ukText(min, {hour:"2-digit", minute:"2-digit"}), dayText = min => ukText(min, {day:"numeric", month:"short"});
+function timeTicks(from, to) {                     // up to 5 round UK times: [minute, label]. Midnight shows the date
+  const hours = [];
+  for (let m = Math.ceil(from / 60) * 60; m <= to; m += 60) hours.push([m, Number(ukHour.format(new Date(m * 60000)))]);
+  for (const step of [1, 2, 3, 6, 12, 24]) {
+    const t = hours.filter(h => h[1] % step === 0);
+    if (t.length <= 5 && t.length > 1) return t.map(([m, h]) => [m, h ? clock(m) : dayText(m)]);
+  }
+  const days = hours.filter(h => h[1] === 0), every = Math.ceil(days.length / 5);
+  if (days.length > 5) return days.filter((_, i) => i % every === 0).map(([m]) => [m, dayText(m)]);
+  return [[from, clock(from)], [to, clock(to)]];   // too short for round hours
+}
+function drawCurve(el, values, times) {
+  const c = (values || []).filter(v => v != null);
+  const axis = $(el.id + "Axis"); axis.hidden = true; axis.replaceChildren();
+  if (c.length < 2) { el.setAttribute("hidden", ""); return; }
+  const timed = times && times.length === c.length && times[c.length - 1] > times[0], t0 = timed ? times[0] : 0, t1 = timed ? times[c.length - 1] : c.length - 1;
+  const X = t => (t - t0) / (t1 - t0) * 100, ticks = timed ? timeTicks(t0, t1) : [];
+  const lo = Math.min(...c), span = (Math.max(...c) - lo) || 1;
+  const pts = c.map((v, i) => `${X(timed ? times[i] : i).toFixed(2)},${(38 - (v - lo) / span * 36).toFixed(2)}`).join(" ");
+  el.innerHTML = ticks.map(([t]) => `<line x1="${X(t).toFixed(2)}" x2="${X(t).toFixed(2)}" y1="0" y2="40" stroke="var(--line)" stroke-width="1" vector-effect="non-scaling-stroke"/>`).join("") + `<polyline points="${pts}" fill="none" stroke="var(--accent)" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
+  el.removeAttribute("hidden");
+  for (const [t, text] of ticks) {
+    const s = document.createElement("span"), x = X(t); s.textContent = text; axis.append(s);
+    s.style.left = x + "%"; s.style.transform = `translateX(${x < 7 ? 0 : x > 93 ? -100 : -50}%)`;
+  }
+  axis.hidden = !ticks.length;
+}
+const WHY = {"stop loss":"The price rose too far", "count turned":"Too many of its price moves had been rises", "max hold":"Held for the longest time allowed",
+  "end of day":"Closed before the market shut", "manual close":"You closed it by hand", "account limit":"Everything was closed because the account fell too far"};
+function drawPath(box, path) {
+  box.replaceChildren();
+  if (!path || path.length < 2) { box.textContent = "No newer price yet."; return; }
+  const note = document.createElement("div"); note.className = "mute"; box.append(note);
+  const a = path[0], z = path[path.length - 1], W = Math.max(box.clientWidth, 240), v = path.map(p => p[1]), lo = Math.min(...v), hi = Math.max(...v);
+  const rest = `From ${pence(a[1])} to ${pence(z[1])}, ${change((z[1] / a[1] - 1) * 100)} before costs. A fall is a gain for a short.`; note.textContent = rest;
+  const X = i => 6 + i / (path.length - 1) * (W - 12), Y = n => hi === lo ? 64 : 110 - (n - lo) / (hi - lo) * 92;      // evenly spaced, so nights don't stretch it
+  const g = svgEl(box, "svg", {viewBox:`0 0 ${W} 150`, role:"img", "aria-label":rest});
+  path.forEach((p, i) => { if (i && ukText(p[0] / 60, {day:"numeric"}) !== ukText(path[i - 1][0] / 60, {day:"numeric"})) svgEl(g, "line", {x1:X(i), x2:X(i), y1:16, y2:114, stroke:"var(--line)"}); });
+  svgEl(g, "line", {x1:0, x2:W, y1:Y(a[1]), y2:Y(a[1]), stroke:"var(--mute)", "stroke-dasharray":"3 4"});
+  svgEl(g, "polyline", {points:path.map((p, i) => `${X(i).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(" "), fill:"none", stroke:"var(--accent)", "stroke-width":2, "stroke-linejoin":"round"});
+  svgEl(g, "text", {x:0, y:11}, `High ${pence(hi)}`); svgEl(g, "text", {x:0, y:128}, `Low ${pence(lo)}`);
+  svgEl(g, "text", {x:0, y:146}, when(a[0] * 1000)); svgEl(g, "text", {x:W, y:146, "text-anchor":"end"}, when(z[0] * 1000));
+  const dot = svgEl(g, "circle", {r:4.5, cx:X(path.length - 1), cy:Y(z[1]), fill:"var(--accent)", stroke:"var(--card)", "stroke-width":2});
+  g.onpointerdown = g.onpointermove = e => {
+    const b = g.getBoundingClientRect(), i = Math.max(0, Math.min(path.length - 1, Math.round(((e.clientX - b.left) / b.width * W - 6) / (W - 12) * (path.length - 1))));
+    dot.setAttribute("cx", X(i)); dot.setAttribute("cy", Y(path[i][1])); note.textContent = `${when(path[i][0] * 1000)}: ${pence(path[i][1])} (${change((path[i][1] / a[1] - 1) * 100)})`;
+  };
+  g.onpointerleave = g.onpointercancel = () => { dot.setAttribute("cx", X(path.length - 1)); dot.setAttribute("cy", Y(z[1])); note.textContent = rest; };
+}
+function openPop(d, isOpen, waiting) {
+  const net = isOpen ? d.now_net : d.net_pct, gain = isOpen ? d.stake * net / 100 : d.pnl_gbp;
+  $("popTitle").textContent = `${d.ticker} ${d.name || ""}`.trim();
+  $("popResult").textContent = net == null ? "–" : `${change(net)} · ${signed(gain)}`; $("popResult").className = "big " + (net == null ? "" : tone(net));
+  $("popWhy").textContent = isOpen ? waiting ? "Closing at the next update." : "Still open. This is the result after costs if it closed now." : WHY[d.reason] || d.reason;
+  const facts = [["Shorted", `${when(d.entry_ts * 1000)} at ${pence(d.entry_px)}`]];
+  if (!isOpen) facts.push(["Bought back", `${when(d.exit_ts * 1000)} at ${pence(d.exit_px)}`]);
+  else if (d.now_px != null) facts.push(["Latest price", pence(d.now_px)]);
+  facts.push(["Shorted after a rise of", pct(isOpen ? d.gain : d.gain_pct)], ["Market time held", held(d.bars)], ["Stake", money(d.stake)], ["Spread charged", pct(isOpen ? d.spread * 100 : d.spread_pct)]);
+  rows($("popFacts"), facts, "");
+  $("popClose").hidden = !isOpen || waiting; $("popClose").onclick = () => { $("pop").close(); ask("close", d.ticker); };
+  if (!$("pop").open) $("pop").showModal();
+  $("pop").scrollTop = 0; drawPath($("popPath"), d.path);
+}
+$("popDone").onclick = () => $("pop").close(); $("pop").onclick = e => { if (e.target === $("pop")) $("pop").close(); };
+function ruleRows(r) {
+  const into = [["Price rise", `${pct(r.rise_pct)} or more`], ["Within", `${held(r.rise_bars)} of market time`], ["Shares traded in a normal day", `£${Number(r.min_turnover).toLocaleString("en-GB")} or more`],
+    ["Spread", `${pct(r.max_spread_pct)} or less`], ["Shorts held at once", `Up to ${r.places}`]];
+  const out = [["Price rises by another", pct(r.stop_pct)]];
+  if (r.count_from) out.push([`Falls among its price moves, after ${held(r.count_from)}`, `Under ${pct(r.count_share)}`]);
+  if (r.max_hold) out.push(["Held for", r.max_hold >= 102 && r.max_hold % 102 === 0 ? `${r.max_hold / 102} trading day${r.max_hold === 102 ? "" : "s"}` : `${held(r.max_hold)} of market time`]);
+  if (r.flat_at_close) out.push(["Market about to shut", "Always"]);
+  for (const [el, title, items] of [["ruleIn", "Shorts when all of these are true", into], ["ruleOut", "Buys back at whichever comes first", out]]) {
+    rows($(el), items, ""); const h = document.createElement("h3"); h.textContent = title; $(el).prepend(h);
+  }
+}
+let wanted = null, data = null, all = false;
+const PAUSED = s => s === "paused" || s === "stopped shorting";
+function ask(action, arg) {
+  wanted = [action, arg]; $("ctl").hidden = false; $("poundsBox").hidden = action !== "restart"; $("pin").value = "";
+  $("yes").textContent = {pause:"Pause new shorts", resume:"Resume shorting", restart:"Start again", close:`Close ${arg}`}[action];
+  $("ctlText").textContent = {pause:"No new shorts will open. Shorts already open still close under their rules.", resume:"New shorts can open again.",
+    restart:"This starts a new run with a fresh reserve and drops the shorts that are open now. The old run stays under Past runs.", close:`${arg} will be bought back at the next update.`}[action];
+  tab("now"); $("ctl").scrollIntoView({block:"center"});
+}
+$("pause").onclick = () => ask(data && PAUSED(data.status) ? "resume" : "pause"); $("restart").onclick = () => ask("restart");
+$("no").onclick = () => { $("ctl").hidden = true; $("ctlText").textContent = "Nothing was changed."; };
+$("ctl").onsubmit = async e => {
+  e.preventDefault(); $("yes").disabled = true;
+  try {
+    const r = await rpc("app_aim_control", {p_action:wanted[0], p_arg:wanted[0] === "restart" ? $("pounds").value.trim() : wanted[1] || null, p_pin:$("pin").value.trim()});
+    $("ctlText").textContent = {ok:"Done. It applies at the next update.", wrong_pin:"That PIN isn't right. Try again.", locked:"Too many wrong PINs. Try again in an hour.",
+      no_pin:"Set a PIN first, on your crypto dashboard, under \"PIN for closing coins from your phone\".", not_open:"That short has already closed.", bad:"Enter a whole number of pounds, 10 or more."}[r] || "That didn't work. Try again.";
+    if (r === "ok") { $("ctl").hidden = true; load(); }
+  } catch (err) { $("ctlText").textContent = "Couldn't send that. Check your connection and try again."; }
+  $("yes").disabled = false;
+};
+$("more").onclick = () => { all = !all; draw(data); };
+function draw(s) {
+  data = s; const has = s.equity != null, t = s.totals, waiting = s.asked.filter(a => a.action === "close").map(a => a.arg);
+  $("fresh").textContent = s.latest_data ? `Latest prices ${when(s.latest_data)}. Checked ${when(s.checked_at)}.` : "No updates yet. It runs on weekdays from 8am to 4:30pm.";
+  $("equity").textContent = has ? money(s.equity) : s.reserve ? money(s.reserve) : "–";
+  if (has) { const g = s.equity - s.reserve; $("change").textContent = `${signed(g)} since start · ${signed(s.equity - (s.day_start ?? s.reserve))} today`; $("change").className = tone(g); }
+  $("status").textContent = (s.reserve ? `Started with ${money(s.reserve)}. ` : "") + `Status: ${s.status}.` + (s.stopped_why ? ` ${s.stopped_why}.` : ""); $("status").className = PAUSED(s.status) || s.status === "stopped" ? "warn" : "mute";
+  drawCurve($("curve"), s.curve.map(c => Number(c[1])), s.curve.map(c => c[0]));
+  rows($("open"), s.open.map(p => [`${p.ticker} ${p.name || ""}`.trim(), p.now_net == null ? "–" : `${change(p.now_net)} · ${signed(p.stake * p.now_net / 100)}`, p.now_net == null ? "mute" : tone(p.now_net),
+    `Since ${when(p.entry_ts * 1000)}${p.closing || waiting.includes(p.ticker) ? " · closing" : ""}`, () => openPop(p, true, !!p.closing || waiting.includes(p.ticker))]), "None");
+  rows($("totals"), t.trades ? [["Closed shorts", String(t.trades)], ["Average after costs", change(t.avg), tone(t.avg)], ["Made a profit", `${t.wins} of ${t.trades}`], ["Total", signed(t.pnl), tone(t.pnl)]] : [], "");
+  rows($("trades"), s.trades.slice(0, all ? 100 : 10).map(x => [`${x.ticker} ${x.detail.name || ""}`.trim(), `${change(x.net_pct)} · ${signed(x.pnl_gbp)}`, tone(x.net_pct), `Closed ${when(x.exit_ts)}`, () => openPop(x.detail, false)]), "None yet");
+  $("more").hidden = s.trades.length <= 10; $("more").textContent = all ? "Show fewer" : `Show ${s.trades.length === 100 ? "the latest 100" : "all " + s.trades.length}`;
+  $("pause").textContent = PAUSED(s.status) ? "Resume shorting" : "Pause new shorts"; $("pause").disabled = !has && s.status === "not started";
+  if (s.asked.length && $("ctl").hidden) $("ctlText").textContent = "Waiting for the next update to apply: " + s.asked.map(a => a.action + (a.arg ? " " + a.arg : "")).join(", ") + ".";
+  $("ruleInfo").textContent = s.rules ? `Fixed rules${s.watched ? ` · ${s.watched} shares watched` : ""}` : "These show after the first update."; if (s.rules) ruleRows(s.rules);
+  rows($("past"), s.past.map(p => [`Run ${p.run}`, money(p.equity), "mute", `${when(p.started)} to ${when(p.ended)}\n${p.trades} closed${p.avg == null ? "" : `, averaging ${change(p.avg)}`}`]), "None yet. Starting again keeps the old run here.");
+}
+async function load() { try { draw(await rpc("app_aim_summary")); } catch (e) { $("fresh").textContent = "Couldn't load. Check your connection and reopen."; } }
+function tab(name) {
+  document.querySelectorAll("[data-tab]").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === name));
+  document.querySelectorAll("[data-in]").forEach(x => x.hidden = x.dataset.in !== name);
+}
+document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => tab(b.dataset.tab));
+fetch("test.json").then(r => r.json()).then(t => {
+  $("test").textContent = ""; for (const [cls, part] of [["", "lead"], ["mute", "note"]]) { const d = document.createElement("div"); d.className = cls; d.textContent = t[part]; $("test").append(d); if (part === "lead") { const r = document.createElement("div"); $("test").append(r); rows(r, t.rows, ""); } }
+}).catch(() => { $("test").textContent = "Couldn't load the test results."; });
+tab("now"); load(); setInterval(() => { if (!document.hidden) load(); }, 120000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+</script>
+</body>
+</html>

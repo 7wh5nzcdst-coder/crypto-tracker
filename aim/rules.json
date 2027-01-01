@@ -1,0 +1,1 @@
+{"rise_pct": 10, "rise_bars": 12, "stop_pct": 15, "count_from": 0, "count_share": 50, "max_hold": 204, "flat_at_close": false, "wait_bars": 12, "min_turnover": 1000000, "max_spread_pct": 5, "places": 6}
