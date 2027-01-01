@@ -888,6 +888,10 @@ def _auto_form(prefix, d, fresh, short=False):
     with st.expander("Coins to follow"):
         out["follow_mode"], out["follow_coins"] = _follow_widgets(
             prefix, cand_all, d.get("follow_mode", "all"), list(d.get("follow_coins", [])))
+        out["min_volume"] = st.number_input(
+            "Skip coins that traded less than this over the last 24 hours (0 = off)", 0.0, 1e9, float(d.get("min_volume", 50000.0)), 10000.0,
+            format="%.0f", key=f"{prefix}_minvol",
+            help="In the currency the coin is priced in, mostly dollars. Thinly traded coins look better on paper than they would be to trade.")
         st.caption("A change applies from the next re-tune (press Re-tune on next run to apply it at once). "
                    "Positions already open keep running to their own exits.")
     return out
@@ -1142,7 +1146,9 @@ def _recommender_view(prefix, short=False):
                            "After resuming, that rule stays off until the reserve is back above its level.")
 
             with st.expander("Thresholds in force and the last re-tune", expanded=True):
-                st.caption(f"Minimum coin price: £{float(s['min_price']):.5f}. It was fixed when this run started; use Restart to change it.")
+                st.caption(f"Minimum coin price: £{float(s['min_price']):.5f}. It was fixed when this run started; use Restart to change it. "
+                           + (f"Coins that traded less than {float(s['min_volume']):,.0f} over the last 24 hours, in their own currency, are skipped." if s.get("min_volume") else
+                              "No minimum for how much a coin trades."))
                 events = store.events()
                 pay = auto.active_payload(events)
                 set_at = next((e["ts"] for e in reversed(events) if e["kind"] == "set_params"), None)

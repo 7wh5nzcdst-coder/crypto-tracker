@@ -56,6 +56,7 @@ DEFAULTS = {
     "follow_mode": "all",            # all | only | except: which coins the recommender looks at
     "follow_coins": [],              # the coins picked for "only" or "except"
     "min_price": 0.00001, "low": 0.0005, "high": 1000000.0, "max_flat": 40,
+    "min_volume": 50000.0,           # a coin must have traded this much over the last 24 hours, in its own quote currency, before a new trade; 0 = off
     "min_improvement_day": 0.1,      # a new set must earn this many more % of the reserve a day
     "no_edge_action": "keep",        # keep | stand_aside: what happens when no recommendation holds up and you don't choose
     "ask_first": True,               # alert you when no rules pass, with any checks that could be relaxed (see _ask)
@@ -526,24 +527,25 @@ class SharedSpreads:
 def sql_universe(engine):
     """load_universe(settings): the coins that pass the filters, worked out inside the database.
 
-    Same answer as _universe on the full 48 hours, without reading every price.
+    Same answer as _universe on the full 48 hours, without reading every price, and also drops coins that
+    traded less than min_volume over the last 24 hours, in the currency they are priced in.
     """
     from sqlalchemy import text
     seen = []                                    # both recommenders use one read
 
     def load_universe(s):
-        q = ("WITH x AS (SELECT product, ts, close, LAG(close) OVER (PARTITION BY product ORDER BY ts) AS prev, "
+        q = ("WITH x AS (SELECT product, ts, close, close * volume AS traded, LAG(close) OVER (PARTITION BY product ORDER BY ts) AS prev, "
              "ROW_NUMBER() OVER (PARTITION BY product ORDER BY ts) AS a, "
              "ROW_NUMBER() OVER (PARTITION BY product ORDER BY ts DESC) AS z FROM crypto_5m) "
              "SELECT product, MIN(ts), MAX(ts), MAX(CASE WHEN a = 1 THEN close END), MAX(CASE WHEN z = 1 THEN close END), "
-             "SUM(CASE WHEN close <> prev THEN 1 ELSE 0 END) FROM x GROUP BY product")
+             "SUM(CASE WHEN close <> prev THEN 1 ELSE 0 END), SUM(CASE WHEN ts >= :day THEN traded ELSE 0 END) FROM x GROUP BY product")
         if not seen:
             with engine.begin() as conn:
-                seen.append(conn.execute(text(q)).fetchall())
+                seen.append(conn.execute(text(q), {"day": _iso(_utc() - pd.Timedelta(hours=24))}).fetchall())
         rows = seen[0]
         if not rows:
             return []
-        d = pd.DataFrame([tuple(r) for r in rows], columns=["coin", "t0", "t1", "first", "last", "moved"]).set_index("coin")
+        d = pd.DataFrame([tuple(r) for r in rows], columns=["coin", "t0", "t1", "first", "last", "moved", "traded"]).set_index("coin")
         d["t0"] = pd.to_datetime(d["t0"], utc=True)
         end, step5 = pd.to_datetime(d["t1"], utc=True).max(), pd.Timedelta("5min")
         bars = (end - d["t0"].min()) / step5 + 1
@@ -552,7 +554,8 @@ def sql_universe(engine):
         rate = pd.Series({c: gbp_factor(last, str(c).rsplit("-", 1)[-1]) if not str(c).endswith("-GBP") else 1.0 for c in d.index})
         gbp = d["last"] * rate
         ok = ((d["first"] >= s["min_price"]) & (d["last"] >= s["min_price"]) & (gbp >= s["low"]) & (gbp <= s["high"])
-              & (d["flat"] <= s["max_flat"]) & ~d.index.isin(BTC_PAIRS))
+              & (d["flat"] <= s["max_flat"]) & ~d.index.isin(BTC_PAIRS)
+              & (d["traded"].astype(float).fillna(0) >= float(s.get("min_volume") or 0)))
         return apply_follow(sorted(d.index[ok]), s.get("follow_mode", "all"), s.get("follow_coins", []))
 
     return load_universe
@@ -1202,7 +1205,7 @@ def step(store, load_close, load_spreads, now=None, force_retune=False, log=prin
     if s["manual_pending"] and s["manual_params"] and s["status"] != "aborted":
         if short and load_universe is not None:
             coins = load_universe(s)
-            s["universe_at"] = _iso(now)
+            s["universe_at"], s["universe_min_volume"] = _iso(now), s["min_volume"]
         else:
             close_full = load_full()
             coins = s["universe"] or _universe(close_full, s)
@@ -1213,11 +1216,12 @@ def step(store, load_close, load_spreads, now=None, force_retune=False, log=prin
         store.put_settings(s)
     elif short and load_universe is not None and running and s["lock_params"] and s["manual_params"]:
         at = s.get("universe_at")
-        if at is None or (now - pd.Timestamp(at)).total_seconds() / 3600 >= s["retune_every_hours"]:
+        if (at is None or s.get("universe_min_volume") != s["min_volume"]
+                or (now - pd.Timestamp(at)).total_seconds() / 3600 >= s["retune_every_hours"]):
             coins = load_universe(s)
             if set(coins) != set(s["universe"]):
                 _set_params(store, now, manual_params(s), coins, "manual")
-            s.update(universe=list(coins), universe_at=_iso(now))
+            s.update(universe=list(coins), universe_at=_iso(now), universe_min_volume=s["min_volume"])
             store.put_settings(s)
     if due or (running and s["lock_params"] and force_retune):
         close_full = close_full if close_full is not None else load_full()
