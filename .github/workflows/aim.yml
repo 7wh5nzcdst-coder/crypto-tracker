@@ -1,0 +1,25 @@
+# AIM shorting paper account (aim/run.py). Uses the same DATABASE_URL secret as the crypto collectors.
+name: AIM shorting
+
+on:
+  schedule:
+    - cron: "7,22,37,52 7-16 * * 1-5"    # UTC; covers 08:00 to 16:30 London in summer and winter
+  workflow_dispatch:
+
+concurrency:
+  group: aim-shorting
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests "sqlalchemy>=2.0,<2.1" psycopg2-binary numpy
+      - run: python aim/run.py
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
