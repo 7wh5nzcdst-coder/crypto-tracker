@@ -44,7 +44,7 @@ def parse(result):
     c = np.array([np.nan if x is None else x for x in q["close"]], float)
     v = np.array([0 if x is None else x for x in q["volume"]], float)
     ok = np.isfinite(c) & (c > 0)
-    return ts[ok], c[ok], v[ok], result[0]["meta"]
+    return ts[ok], same_unit(c[ok]), v[ok], result[0]["meta"]
 
 
 def fetch(tickers, interval="5m", span="5d", workers=4, pause=0.15, log=print):
@@ -64,6 +64,14 @@ def fetch(tickers, interval="5m", span="5d", workers=4, pause=0.15, log=print):
     if failed:
         log(f"{len(failed)} of {len(tickers)} failed, first: {failed[0]}")
     return out
+
+
+def same_unit(c):
+    """Yahoo sometimes switches a share between pence and pounds for a few days. Undo those jumps of 100 times."""
+    r = c[1:] / c[:-1]
+    step = np.where((r > 60) & (r < 160), 0.01, np.where((r > 1 / 160) & (r < 1 / 60), 100.0, 1.0))
+    f = np.concatenate([[1.0], np.cumprod(step)])
+    return c * f / f[-1]                                   # in the unit of the latest price
 
 
 def pounds(meta):

@@ -1,5 +1,5 @@
-# AIM shorting paper account (aim/run.py). Uses the same DATABASE_URL secret as the crypto collectors.
-name: AIM shorting
+# AIM buying and shorting paper accounts (aim/run.py). Uses the same DATABASE_URL secret as the crypto collectors.
+name: AIM paper trading
 
 on:
   schedule:

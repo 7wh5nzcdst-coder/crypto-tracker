@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex">
-<title>AIM shorting</title>
+<title>AIM tracker</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
-<meta name="apple-mobile-web-app-title" content="AIM shorts">
+<meta name="apple-mobile-web-app-title" content="AIM">
 <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f3f5f4">
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#101514">
 <style>
@@ -45,25 +45,37 @@ button.line{background:none;color:var(--down);border:1px solid var(--line)}butto
 </head>
 <body>
 <main>
-  <div><h1>AIM shorting</h1><div class="mute" id="fresh">Loading…</div></div>
-  <div class="tabs" role="tablist" aria-label="View"><button role="tab" data-tab="now">Account</button><button role="tab" data-tab="rules">Rules and test</button><button role="tab" data-tab="past">Past runs</button></div>
-  <section data-in="now"><h2>Paper account</h2><div class="big" id="equity">–</div><div id="change" class="mute"></div><div id="status" class="mute"></div>
+  <div><h1>AIM tracker</h1><div class="mute" id="fresh">Loading…</div></div>
+  <div class="tabs" role="tablist" aria-label="Account"><button role="tab" data-tab="long">Buying</button><button role="tab" data-tab="short">Shorting</button><button role="tab" data-tab="past">Past runs</button></div>
+  <section data-in="now"><h2 id="accountTitle">Paper account</h2><div class="big" id="equity">–</div><div id="change" class="mute"></div><div id="reserve" class="mute"></div><div id="status" class="mute"></div>
     <svg id="curve" viewBox="0 0 100 40" preserveAspectRatio="none" role="img" aria-label="Account value since the start" hidden></svg><div id="curveAxis" class="axis" hidden></div></section>
-  <section data-in="now"><h2>Open shorts</h2><div id="open" class="mute"></div></section>
-  <section data-in="now"><h2>Closed shorts</h2><div id="totals"></div><div id="trades" class="mute" style="margin-top:8px"></div><button id="more" class="line plain" hidden></button></section>
-  <section data-in="now"><h2>Controls</h2><div id="ctlText" class="mute">These need the PIN you set for closing coins. Changes apply at the next update, within about 15 minutes while the market is open.</div>
+  <section data-in="now"><h2>Shares held at once</h2><div id="peakRows" class="mute"></div></section>
+  <section data-in="now"><h2>Current rules</h2><div id="ruleInfo" class="mute"></div><div id="ruleTimes"></div><div id="ruleIn"></div><div id="ruleOut"></div><button id="testOpen" class="line plain">How these rules did on past prices</button></section>
+  <section data-in="now"><h2>Open positions</h2><div id="openSum"></div><div id="openNote" class="mute"></div><div id="open" class="mute"></div></section>
+  <section data-in="now"><h2>Closed trades</h2><div id="totals"></div><div id="trades" class="mute"></div><button id="allOpen" class="line plain" hidden></button></section>
+  <section data-in="now"><h2>Events</h2><div id="events" class="mute">None yet</div></section>
+  <section data-in="now"><h2>Controls</h2><div id="ctlText" class="mute"></div>
     <div class="two"><button id="pause" class="line"></button><button id="restart" class="line">Start again</button></div>
     <form id="ctl" class="form" hidden><label id="poundsBox">New pretend reserve in pounds<input id="pounds" class="pin" inputmode="numeric" maxlength="6" value="100"></label>
       <input id="pin" class="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="12" placeholder="PIN" aria-label="PIN"><button id="yes"></button><button type="button" id="no" class="quiet">Cancel</button></form></section>
-  <section data-in="rules"><h2>Current rules</h2><div id="ruleInfo" class="mute"></div><div id="ruleIn"></div><div id="ruleOut"></div></section>
-  <section data-in="rules"><h2>How these rules did on past prices</h2><div id="test" class="mute"></div></section>
-  <section data-in="past"><h2>Past runs</h2><div id="past" class="mute"></div></section>
+  <section data-in="past"><h2>Buying</h2><div id="runsLong" class="mute">Loading…</div></section>
+  <section data-in="past"><h2>Shorting</h2><div id="runsShort" class="mute">Loading…</div></section>
   <dialog id="pop" aria-labelledby="popTitle">
-    <div class="sheetTop"><h2 id="popTitle"></h2><button id="popDone" class="quiet">Done</button></div>
+    <div class="sheetTop"><h2 id="popTitle"></h2><button class="quiet" data-done>Done</button></div>
     <div class="sheetBody"><div id="popResult" class="big"></div><div id="popWhy"></div><div id="popFacts" style="margin-top:8px"></div>
-      <button id="popClose" class="line plain" hidden>Close this short</button><h3>Price while it was open</h3><div id="popPath" class="path"></div></div>
+      <button id="popClose" class="line plain" hidden>Close this position</button><h3 id="popPathTitle"></h3><div id="popPath" class="path"></div><div id="popIn"></div><div id="popOut"></div></div>
   </dialog>
-  <div class="mute">Paper trading, no real money. Prices are from Yahoo, about 15 minutes late.</div>
+  <dialog id="run" aria-labelledby="runTitle">
+    <div class="sheetTop"><h2 id="runTitle"></h2><button class="quiet" data-done>Done</button></div>
+    <div class="sheetBody"><div id="runResult" class="big"></div><div id="runText" class="mute"></div>
+      <svg id="runCurve" viewBox="0 0 100 40" preserveAspectRatio="none" role="img" aria-label="Account value over the run" hidden></svg><div id="runCurveAxis" class="axis" hidden></div>
+      <div id="runFacts" style="margin-top:8px"></div><div id="runIn"></div><div id="runOut"></div><h3>Trades</h3><div id="runTrades" class="mute"></div></div>
+  </dialog>
+  <dialog id="all" aria-labelledby="allTitle">
+    <div class="sheetTop"><h2 id="allTitle"></h2><button class="quiet" data-done>Done</button></div>
+    <div class="sheetBody"><div id="allNote" class="mute"></div><div id="allTotals"></div><div id="allTrades" class="mute"></div><div id="allFoot" class="mute"></div></div>
+  </dialog>
+  <div class="mute">Paper trading, no real money. Prices are from Yahoo, about 15 minutes late, and the gap between buying and selling prices is an estimate.</div>
 </main>
 <script>
 const URL_ = "https://yferrczkajcvkukizect.supabase.co";
@@ -78,7 +90,9 @@ const money = n => "£" + Number(n).toFixed(2), signed = n => (n < 0 ? "-" : "+"
 const change = n => (n < 0 ? "-" : "+") + Math.abs(n).toFixed(2) + "%", pct = n => Number(Number(n).toFixed(2)) + "%";
 const pence = n => Number(n).toLocaleString("en-GB", {maximumSignificantDigits:5}) + "p", tone = n => n < 0 ? "down" : "up";
 const when = t => new Date(t).toLocaleString("en-GB", {timeZone:"Europe/London", day:"numeric", month:"short", hour:"2-digit", minute:"2-digit"});
-const held = bars => { const m = bars * 5; return m < 60 ? `${m} min` : `${Number((m / 60).toFixed(1))} hour${m === 60 ? "" : "s"}`; };
+const held = bars => {                            // market time: 102 bars of 5 minutes make a trading day
+  if (bars >= 102) { const d = Number((bars / 102).toFixed(1)); return `${d} trading day${d === 1 ? "" : "s"}`; }
+  const m = bars * 5; return m < 60 ? `${m} min` : `${Number((m / 60).toFixed(1))} hour${m === 60 ? "" : "s"}`; };
 function svgEl(parent, name, attrs, text) {
   const e = document.createElementNS("http://www.w3.org/2000/svg", name);
   for (const k in attrs) e.setAttribute(k, attrs[k]);
@@ -126,14 +140,18 @@ function drawCurve(el, values, times) {
   }
   axis.hidden = !ticks.length;
 }
-const WHY = {"stop loss":"The price rose too far", "count turned":"Too many of its price moves had been rises", "max hold":"Held for the longest time allowed",
-  "end of day":"Closed before the market shut", "manual close":"You closed it by hand", "account limit":"Everything was closed because the account fell too far"};
-function drawPath(box, path) {
+const WHY = {"stop loss":["The price fell too far", "The price rose too far"], "gave back":["It gave back too much from its best price", "It gave back too much from its best price"],
+  "count turned":["Too many of its price moves had been falls", "Too many of its price moves had been rises"], "max hold":["Held for the longest time allowed", "Held for the longest time allowed"],
+  "end of day":["Closed before the market shut", "Closed before the market shut"], "manual close":["You closed it by hand", "You closed it by hand"],
+  "no prices":["No new prices for 12 days, so it was closed at its last price", "No new prices for 12 days, so it was closed at its last price"],
+  "account limit":["Everything was closed because the account fell too far", "Everything was closed because the account fell too far"]};
+const NAMES = {abort:"Account limit: closed everything", buy_stop:"Account limit: new trades stopped", start:"Started", pause:"Paused", resume:"Resumed"};
+function drawPath(box, path, short) {
   box.replaceChildren();
   if (!path || path.length < 2) { box.textContent = "No newer price yet."; return; }
   const note = document.createElement("div"); note.className = "mute"; box.append(note);
   const a = path[0], z = path[path.length - 1], W = Math.max(box.clientWidth, 240), v = path.map(p => p[1]), lo = Math.min(...v), hi = Math.max(...v);
-  const rest = `From ${pence(a[1])} to ${pence(z[1])}, ${change((z[1] / a[1] - 1) * 100)} before costs. A fall is a gain for a short.`; note.textContent = rest;
+  const rest = `From ${pence(a[1])} to ${pence(z[1])}, ${change((z[1] / a[1] - 1) * 100)} before costs.${short ? " A fall is a gain for a short." : ""}`; note.textContent = rest;
   const X = i => 6 + i / (path.length - 1) * (W - 12), Y = n => hi === lo ? 64 : 110 - (n - lo) / (hi - lo) * 92;      // evenly spaced, so nights don't stretch it
   const g = svgEl(box, "svg", {viewBox:`0 0 ${W} 150`, role:"img", "aria-label":rest});
   path.forEach((p, i) => { if (i && ukText(p[0] / 60, {day:"numeric"}) !== ukText(path[i - 1][0] / 60, {day:"numeric"})) svgEl(g, "line", {x1:X(i), x2:X(i), y1:16, y2:114, stroke:"var(--line)"}); });
@@ -148,81 +166,144 @@ function drawPath(box, path) {
   };
   g.onpointerleave = g.onpointercancel = () => { dot.setAttribute("cx", X(path.length - 1)); dot.setAttribute("cy", Y(z[1])); note.textContent = rest; };
 }
-function openPop(d, isOpen, waiting) {
-  const net = isOpen ? d.now_net : d.net_pct, gain = isOpen ? d.stake * net / 100 : d.pnl_gbp;
-  $("popTitle").textContent = `${d.ticker} ${d.name || ""}`.trim();
+const paths = {};                                // prices of closed trades already opened; they never change
+function openPop(d, isOpen, waiting, run, isShort) {
+  const net = isOpen ? d.now_net : d.net_pct, gain = isOpen ? d.stake * net / 100 : d.pnl_gbp, key = [isShort, run, d.ticker, d.entry_ts].join("|"), pop = $("pop");
+  pop.dataset.key = key;
+  $("popTitle").textContent = `${d.ticker} ${d.name || ""}`.trim() + (isShort ? " short" : "");
   $("popResult").textContent = net == null ? "–" : `${change(net)} · ${signed(gain)}`; $("popResult").className = "big " + (net == null ? "" : tone(net));
-  $("popWhy").textContent = isOpen ? waiting ? "Closing at the next update." : "Still open. This is the result after costs if it closed now." : WHY[d.reason] || d.reason;
-  const facts = [["Shorted", `${when(d.entry_ts * 1000)} at ${pence(d.entry_px)}`]];
-  if (!isOpen) facts.push(["Bought back", `${when(d.exit_ts * 1000)} at ${pence(d.exit_px)}`]);
-  else if (d.now_px != null) facts.push(["Latest price", pence(d.now_px)]);
-  facts.push(["Shorted after a rise of", pct(isOpen ? d.gain : d.gain_pct)], ["Market time held", held(d.bars)], ["Stake", money(d.stake)], ["Spread charged", pct(isOpen ? d.spread * 100 : d.spread_pct)]);
+  $("popWhy").textContent = isOpen ? waiting ? "Closing at the next update." : "Still open. This is the result after costs if it closed now." : (WHY[d.reason] || [d.reason, d.reason])[isShort ? 1 : 0];
+  const move = isOpen ? d.gain : d.gain_pct, facts = [["Opened", when(d.entry_ts * 1000)]];
+  if (!isOpen) facts.push(["Closed", when(d.exit_ts * 1000)]);
+  facts.push(["Held for", held(d.bars)], ["Started at", money(d.stake)]);
+  if (net != null) facts.push([isOpen ? "Worth now" : "Finished at", money(d.stake + gain)]);
+  if (isOpen && d.now_ts) facts.push(["Latest price from", when(d.now_ts * 1000)]);
+  facts.push([`${isShort ? "Shorted" : "Bought"} after`, `a ${move < 0 ? "fall" : "rise"} of ${pct(Math.abs(move))}`], ["Gap charged", pct(isOpen ? d.spread * 100 : d.spread_pct)]);
   rows($("popFacts"), facts, "");
-  $("popClose").hidden = !isOpen || waiting; $("popClose").onclick = () => { $("pop").close(); ask("close", d.ticker); };
-  if (!$("pop").open) $("pop").showModal();
-  $("pop").scrollTop = 0; drawPath($("popPath"), d.path);
-}
-$("popDone").onclick = () => $("pop").close(); $("pop").onclick = e => { if (e.target === $("pop")) $("pop").close(); };
-function ruleRows(r) {
-  const into = [["Price rise", `${pct(r.rise_pct)} or more`], ["Within", `${held(r.rise_bars)} of market time`], ["Shares traded in a normal day", `£${Number(r.min_turnover).toLocaleString("en-GB")} or more`],
-    ["Spread", `${pct(r.max_spread_pct)} or less`], ["Shorts held at once", `Up to ${r.places}`]];
-  const out = [["Price rises by another", pct(r.stop_pct)]];
-  if (r.count_from) out.push([`Falls among its price moves, after ${held(r.count_from)}`, `Under ${pct(r.count_share)}`]);
-  if (r.max_hold) out.push(["Held for", r.max_hold >= 102 && r.max_hold % 102 === 0 ? `${r.max_hold / 102} trading day${r.max_hold === 102 ? "" : "s"}` : `${held(r.max_hold)} of market time`]);
-  if (r.flat_at_close) out.push(["Market about to shut", "Always"]);
-  for (const [el, title, items] of [["ruleIn", "Shorts when all of these are true", into], ["ruleOut", "Buys back at whichever comes first", out]]) {
-    rows($(el), items, ""); const h = document.createElement("h3"); h.textContent = title; $(el).prepend(h);
+  $("popClose").hidden = !isOpen || waiting; $("popClose").onclick = () => { pop.close(); ask("close", d.ticker); };
+  $("popPathTitle").textContent = isOpen ? "Price since it opened" : "Price while it was open";
+  const fill = (path, rules) => {
+    drawPath($("popPath"), path, isShort); const l = rules ? ruleLists(rules) : [[], []];
+    group($("popIn"), isShort ? "Rules it was shorted under" : "Rules it was bought under", l[0]); group($("popOut"), `Rules ${isOpen ? "it will close" : "it closed"} under (whichever ${isOpen ? "comes" : "came"} first)`, l[1]);
+  };
+  if (!pop.open) pop.showModal();
+  pop.scrollTop = 0;
+  if (isOpen) fill(d.path, data.rules);
+  else if (paths[key]) fill(paths[key].path, paths[key].rules);
+  else {
+    fill(null, null); $("popPath").textContent = "Loading prices and rules…";
+    rpc("app_aim_trade", {p_short:isShort, p_run:run, p_ticker:d.ticker, p_entry:d.entry_ts}).then(t => { paths[key] = t || {}; if (pop.dataset.key === key) fill(paths[key].path, paths[key].rules); })
+      .catch(() => { if (pop.dataset.key === key) $("popPath").textContent = "Couldn't load the prices and rules. Close this and try again."; });
   }
 }
-let wanted = null, data = null, all = false;
-const PAUSED = s => s === "paused" || s === "stopped shorting";
+document.querySelectorAll("[data-done]").forEach(b => b.onclick = () => b.closest("dialog").close());
+document.querySelectorAll("dialog").forEach(d => d.onclick = e => { if (e.target === d) d.close(); });
+function group(el, title, items) { rows(el, items, ""); if (items.length && title) { const t = document.createElement("h3"); t.textContent = title; el.prepend(t); } }
+function ruleLists(r) {                            // the opening and closing rules, in words
+  const s = r.side === "short", into = [[`Price ${r.after === "fall" ? "falls" : "rises"} by`, `${pct(r.move_pct)} or more`], ["Within", held(r.move_bars)],
+    ["Traded in a normal day", `£${Number(r.min_turnover).toLocaleString("en-GB")} or more`], ["Gap between buying and selling price", `${pct(r.max_spread_pct)} or less`]];
+  if (r.wait_bars) into.push([`Wait before ${s ? "shorting" : "buying"} a share again after the loss limit`, held(r.wait_bars)]);
+  const out = [[s ? "Price rises by another" : "Price falls by another", pct(r.stop_pct)]];
+  if (r.trail_pct) out.push([`Price ${s ? "rises from its lowest" : "falls from its highest"} since opening by`, pct(r.trail_pct)]);
+  if (r.count_from) out.push([`${s ? "Falls" : "Rises"} among its price moves, after ${held(r.count_from)}`, `Under ${pct(r.count_share)}`]);
+  if (r.max_hold) out.push(["Held for", held(r.max_hold)]);
+  if (r.flat_at_close) out.push(["Market about to shut", "Always"]);
+  return [into, out];
+}
+let wanted = null, data = null, view = {"#shorting":"short", "#past":"past"}[location.hash] || "long", tests = null;
+const PAUSED = s => s === "paused" || s === "no new trades";
 function ask(action, arg) {
   wanted = [action, arg]; $("ctl").hidden = false; $("poundsBox").hidden = action !== "restart"; $("pin").value = "";
-  $("yes").textContent = {pause:"Pause new shorts", resume:"Resume shorting", restart:"Start again", close:`Close ${arg}`}[action];
-  $("ctlText").textContent = {pause:"No new shorts will open. Shorts already open still close under their rules.", resume:"New shorts can open again.",
-    restart:"This starts a new run with a fresh reserve and drops the shorts that are open now. The old run stays under Past runs.", close:`${arg} will be bought back at the next update.`}[action];
-  tab("now"); $("ctl").scrollIntoView({block:"center"});
+  $("yes").textContent = {pause:"Pause new trades", resume:"Resume new trades", restart:"Start again", close:`Close ${arg}`}[action];
+  $("ctlText").textContent = {pause:"Nothing new will open. Open positions still close under their rules.", resume:"New trades can open again.",
+    restart:`This starts a new ${view === "short" ? "shorting" : "buying"} run with a fresh reserve and drops the positions that are open now, without counting their results. The old run stays under Past runs.`, close:`${arg} will close at the next update, so the result can differ from the one shown.`}[action];
+  $("ctl").scrollIntoView({block:"center"});
 }
 $("pause").onclick = () => ask(data && PAUSED(data.status) ? "resume" : "pause"); $("restart").onclick = () => ask("restart");
 $("no").onclick = () => { $("ctl").hidden = true; $("ctlText").textContent = "Nothing was changed."; };
 $("ctl").onsubmit = async e => {
   e.preventDefault(); $("yes").disabled = true;
   try {
-    const r = await rpc("app_aim_control", {p_action:wanted[0], p_arg:wanted[0] === "restart" ? $("pounds").value.trim() : wanted[1] || null, p_pin:$("pin").value.trim()});
+    const r = await rpc("app_aim_control", {p_short:view === "short", p_action:wanted[0], p_arg:wanted[0] === "restart" ? $("pounds").value.trim() : wanted[1] || null, p_pin:$("pin").value.trim()});
     $("ctlText").textContent = {ok:"Done. It applies at the next update.", wrong_pin:"That PIN isn't right. Try again.", locked:"Too many wrong PINs. Try again in an hour.",
-      no_pin:"Set a PIN first, on your crypto dashboard, under \"PIN for closing coins from your phone\".", not_open:"That short has already closed.", bad:"Enter a whole number of pounds, 10 or more."}[r] || "That didn't work. Try again.";
+      no_pin:"Set a PIN first, on your crypto dashboard, under \"PIN for closing coins from your phone\".", not_open:"That position has already closed.", bad:"Enter a whole number of pounds, 10 or more."}[r] || "That didn't work. Try again.";
     if (r === "ok") { $("ctl").hidden = true; load(); }
   } catch (err) { $("ctlText").textContent = "Couldn't send that. Check your connection and try again."; }
   $("yes").disabled = false;
 };
-$("more").onclick = () => { all = !all; draw(data); };
+const closedRows = (list, run, isShort) => list.map(t => [`${t.ticker} ${t.name || ""}`.trim(), `${change(t.net_pct)} · ${signed(t.pnl_gbp)}`, tone(t.net_pct), `Closed ${when(t.exit_ts * 1000)}`, () => openPop(t, false, false, run, isShort)]);
 function draw(s) {
-  data = s; const has = s.equity != null, t = s.totals, waiting = s.asked.filter(a => a.action === "close").map(a => a.arg);
+  data = s; const isShort = view === "short", has = s.equity != null, t = s.totals, r = s.rules, off = ["not started", "stopped"].includes(s.status), closing = p => !!p.closing || s.asked.some(a => a.action === "close" && a.arg === p.ticker);
   $("fresh").textContent = s.latest_data ? `Latest prices ${when(s.latest_data)}. Checked ${when(s.checked_at)}.` : "No updates yet. It runs on weekdays from 8am to 4:30pm.";
+  $("accountTitle").textContent = isShort ? "Shorting paper account" : "Buying paper account";
   $("equity").textContent = has ? money(s.equity) : s.reserve ? money(s.reserve) : "–";
   if (has) { const g = s.equity - s.reserve; $("change").textContent = `${signed(g)} since start · ${signed(s.equity - (s.day_start ?? s.reserve))} today`; $("change").className = tone(g); }
-  $("status").textContent = (s.reserve ? `Started with ${money(s.reserve)}. ` : "") + `Status: ${s.status}.` + (s.stopped_why ? ` ${s.stopped_why}.` : ""); $("status").className = PAUSED(s.status) || s.status === "stopped" ? "warn" : "mute";
+  else { $("change").textContent = "No results until the market next opens."; $("change").className = "mute"; }
+  $("reserve").textContent = s.reserve ? `${isShort ? "Shorting" : "Buying"} reserve: started with ${money(s.reserve)}` : "";
+  $("status").textContent = `Status: ${s.status}${s.stopped_why ? ` – ${s.stopped_why}` : ""}`; $("status").className = PAUSED(s.status) || s.status === "stopped" ? "warn" : "mute";
   drawCurve($("curve"), s.curve.map(c => Number(c[1])), s.curve.map(c => c[0]));
-  rows($("open"), s.open.map(p => [`${p.ticker} ${p.name || ""}`.trim(), p.now_net == null ? "–" : `${change(p.now_net)} · ${signed(p.stake * p.now_net / 100)}`, p.now_net == null ? "mute" : tone(p.now_net),
-    `Since ${when(p.entry_ts * 1000)}${p.closing || waiting.includes(p.ticker) ? " · closing" : ""}`, () => openPop(p, true, !!p.closing || waiting.includes(p.ticker))]), "None");
-  rows($("totals"), t.trades ? [["Closed shorts", String(t.trades)], ["Average after costs", change(t.avg), tone(t.avg)], ["Made a profit", `${t.wins} of ${t.trades}`], ["Total", signed(t.pnl), tone(t.pnl)]] : [], "");
-  rows($("trades"), s.trades.slice(0, all ? 100 : 10).map(x => [`${x.ticker} ${x.detail.name || ""}`.trim(), `${change(x.net_pct)} · ${signed(x.pnl_gbp)}`, tone(x.net_pct), `Closed ${when(x.exit_ts)}`, () => openPop(x.detail, false)]), "None yet");
-  $("more").hidden = s.trades.length <= 10; $("more").textContent = all ? "Show fewer" : `Show ${s.trades.length === 100 ? "the latest 100" : "all " + s.trades.length}`;
-  $("pause").textContent = PAUSED(s.status) ? "Resume shorting" : "Pause new shorts"; $("pause").disabled = !has && s.status === "not started";
-  if (s.asked.length && $("ctl").hidden) $("ctlText").textContent = "Waiting for the next update to apply: " + s.asked.map(a => a.action + (a.arg ? " " + a.arg : "")).join(", ") + ".";
-  $("ruleInfo").textContent = s.rules ? `Fixed rules${s.watched ? ` · ${s.watched} shares watched` : ""}` : "These show after the first update."; if (s.rules) ruleRows(s.rules);
-  rows($("past"), s.past.map(p => [`Run ${p.run}`, money(p.equity), "mute", `${when(p.started)} to ${when(p.ended)}\n${p.trades} closed${p.avg == null ? "" : `, averaging ${change(p.avg)}`}`]), "None yet. Starting again keeps the old run here.");
+  rows($("peakRows"), r ? [["Held now", String(s.open.length)], ["Most held so far", String(s.most_open || 0)], ["Peak allowed", String(r.places)], ["Stake for each new share", money(s.reserve / r.places)]] : [], "Set at the first update.");
+  $("ruleInfo").textContent = r ? `Fixed rules${s.watched ? ` · ${s.watched} shares watched` : ""}` : "These show after the first update.";
+  rows($("ruleTimes"), r ? [["Rules last changed", when(s.rules_since || s.started_at)], ["Next search", "Off, as the rules are fixed"]] : [], "");
+  const l = r ? ruleLists(r) : [[], []]; group($("ruleIn"), isShort ? "Shorts when all of these are true" : "Buys when all of these are true", l[0]); group($("ruleOut"), `${isShort ? "Buys back" : "Sells"} at whichever comes first`, l[1]);
+  const known = s.open.filter(p => p.now_net != null), put = known.reduce((a, p) => a + p.stake, 0), now = known.reduce((a, p) => a + p.stake * (1 + p.now_net / 100), 0), gain = now - put;
+  rows($("openSum"), known.length ? [["Profit or loss if all closed now", `${signed(gain)} (${change(gain / put * 100)})`, tone(gain)], ["Started at", money(put)], ["Worth now", money(now)], ["In profit", `${known.filter(p => p.now_net > 0).length} of ${known.length}`]] : [], "");
+  $("openNote").textContent = known.length ? "After costs, at the latest prices." : ""; $("openNote").style.marginBottom = known.length ? "8px" : "";
+  rows($("open"), s.open.map(p => [`${p.ticker} ${p.name || ""}`.trim(), p.now_net == null ? "–" : change(p.now_net), p.now_net == null ? "mute" : tone(p.now_net),
+    `Since ${when(p.entry_ts * 1000)}${closing(p) ? " · closing" : ""}` + (p.now_net == null ? "" : `\nStarted at ${money(p.stake)} · now ${money(p.stake * (1 + p.now_net / 100))}`), () => openPop(p, true, closing(p), s.run, isShort)]), "None");
+  const sum = t.trades ? [["Closed trades", String(t.trades)], ["Average per trade, after costs", change(t.avg), tone(t.avg)], ["Made a profit", `${t.wins} of ${t.trades} (${Math.round(t.wins / t.trades * 100)}%)`], ["Total from closed trades", signed(t.pnl), tone(t.pnl)]] : [];
+  const list = closedRows(s.trades, s.run, isShort), n = list.length, some = t.trades > n;
+  rows($("totals"), sum, ""); group($("trades"), n > 10 ? "Latest 10" : "Trades", list.slice(0, 10)); if (!n) $("trades").textContent = "None yet";
+  $("allOpen").hidden = n <= 10; $("allOpen").textContent = some ? `See the latest ${n} trades` : `See all ${n} trades`;
+  $("allOpen").onclick = () => sheet(isShort ? "Closed shorts" : "Closed trades", "", sum, list, some ? `Latest ${n}, newest first` : "All trades, newest first", "");
+  rows($("events"), s.events.map(e => [NAMES[e.kind] || e.kind, when(e.ts), "mute", e.kind === "start" ? "" : e.reason || ""]), "None yet");
+  $("pause").textContent = PAUSED(s.status) ? "Resume new trades" : "Pause new trades"; $("pause").disabled = off;
+  if ($("ctl").hidden) $("ctlText").textContent = s.asked.length ? "Waiting for the next update to apply: " + s.asked.map(a => a.action + (a.arg ? " " + a.arg : "")).join(", ") + "."
+    : "These need the PIN you set for closing coins. Changes apply at the next update, usually within half an hour while the market is open.";
 }
-async function load() { try { draw(await rpc("app_aim_summary")); } catch (e) { $("fresh").textContent = "Couldn't load. Check your connection and reopen."; } }
-function tab(name) {
+function sheet(title, note, sum, list, heading, foot) {
+  $("allTitle").textContent = title; $("allNote").textContent = note; rows($("allTotals"), sum, ""); group($("allTrades"), heading, list); $("allFoot").textContent = foot; $("all").showModal(); $("all").scrollTop = 0;
+}
+$("testOpen").onclick = async () => {
+  try { tests = tests || await (await fetch("test.json")).json(); const t = tests[view]; sheet("On past prices", t.lead, t.rows, [], "", t.note); }
+  catch (e) { sheet("On past prices", "Couldn't load the results. Check your connection and try again.", [], [], "", ""); }
+};
+const runs = {};
+function openRun(r, isShort) {
+  const pop = $("run"), key = isShort + "|" + r.run, gain = r.equity - r.reserve, n = r.trades; pop.dataset.key = key;
+  $("runTitle").textContent = `${isShort ? "Shorting" : "Buying"} run ${r.run}`; $("runResult").textContent = `${money(r.equity)} · ${signed(gain)}`; $("runResult").className = "big " + tone(gain);
+  $("runText").textContent = `${when(r.started)} to ${when(r.ended)}`;
+  const facts = [["Started with", money(r.reserve)], ["Lowest and highest", `${money(r.low)} and ${money(r.high)}`], ["Closed trades", String(n)]];
+  if (n) facts.push(["Made a profit", `${r.wins} of ${n} (${Math.round(r.wins / n * 100)}%)`], ["Average per trade, after costs", change(r.avg)], ["Net from closed trades", signed(r.pnl)]);
+  facts.push(["Most shares held at once", String(r.most_open)]); if (r.left_open) facts.push(["Still open when it ended", String(r.left_open)]);
+  rows($("runFacts"), facts, "");
+  const fill = d => {
+    drawCurve($("runCurve"), d && d.curve.map(c => Number(c[1])), d && d.curve.map(c => c[0]));
+    const l = d && d.rules ? ruleLists(d.rules) : [[], []]; group($("runIn"), isShort ? "Shorted when" : "Bought when", l[0]); group($("runOut"), `${isShort ? "Bought back" : "Sold"} at whichever came first`, l[1]);
+    rows($("runTrades"), d ? closedRows(d.trades, r.run, isShort) : [], d ? "No trades closed in this run" : "Loading…");
+  };
+  fill(runs[key]); pop.showModal(); pop.scrollTop = 0; if (runs[key]) return;
+  rpc("app_aim_run", {p_short:isShort, p_run:r.run}).then(d => { runs[key] = d; if (pop.dataset.key === key) fill(d); }).catch(() => { if (pop.dataset.key === key) $("runTrades").textContent = "Couldn't load this run. Close it and try again."; });
+}
+async function loadRuns(isShort) {
+  const el = $(isShort ? "runsShort" : "runsLong");
+  try { rows(el, (await rpc("app_aim_runs", {p_short:isShort})).map(r => [`Run ${r.run}`, `${money(r.equity)} · ${signed(r.equity - r.reserve)}`, tone(r.equity - r.reserve), `${when(r.started)} to ${when(r.ended)}\n${r.trades} trade${r.trades === 1 ? "" : "s"} closed`, () => openRun(r, isShort)]), "None yet"); }
+  catch (e) { el.className = "mute"; el.textContent = "Couldn't load the past runs. Check your connection and reopen."; }
+}
+async function load() {
+  if (view === "past") return; const tab = view;
+  try { const s = await rpc("app_aim_summary", {p_short:tab === "short"}); if (tab !== view) return; draw(s); document.querySelectorAll("[data-in=now]").forEach(x => x.hidden = false); }
+  catch (e) { if (tab === view) $("fresh").textContent = "Couldn't load. Check your connection and reopen."; }
+}
+function show(name) {
+  view = name; history.replaceState(null, "", {short:"#shorting", past:"#past"}[name] || location.pathname); $("ctl").hidden = true;
   document.querySelectorAll("[data-tab]").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === name));
-  document.querySelectorAll("[data-in]").forEach(x => x.hidden = x.dataset.in !== name);
+  document.querySelectorAll("[data-in]").forEach(x => x.hidden = x.dataset.in !== "past" || name !== "past");      // never show one account's figures under another
+  if (name !== "past") { $("fresh").textContent = "Loading…"; load(); return; }
+  $("fresh").textContent = "Starting again with a fresh reserve begins a new run. Tap an earlier one to look through it."; loadRuns(false); loadRuns(true);
 }
-document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => tab(b.dataset.tab));
-fetch("test.json").then(r => r.json()).then(t => {
-  $("test").textContent = ""; for (const [cls, part] of [["", "lead"], ["mute", "note"]]) { const d = document.createElement("div"); d.className = cls; d.textContent = t[part]; $("test").append(d); if (part === "lead") { const r = document.createElement("div"); $("test").append(r); rows(r, t.rows, ""); } }
-}).catch(() => { $("test").textContent = "Couldn't load the test results."; });
-tab("now"); load(); setInterval(() => { if (!document.hidden) load(); }, 120000);
+document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => show(b.dataset.tab));
+show(view); setInterval(() => { if (!document.hidden) load(); }, 120000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
 </script>
 </body>

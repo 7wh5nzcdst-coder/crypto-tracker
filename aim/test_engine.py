@@ -4,6 +4,7 @@ import json
 
 import numpy as np
 
+from yahoo import same_unit
 from engine import DAY_BARS, Rules, advance, new_account
 
 
@@ -71,3 +72,21 @@ def test_running_in_pieces_gives_the_same_result():
     assert len(d) > 20 and d == dd and c == cc
     assert abs(c[-1][1] - 100 - sum(x["pnl_gbp"] for x in d)) < 20
     assert all(type(x[k]) in (int, float, str, dict) for x in d for k in x) and all(type(v) in (int, float) for p in c for v in p)   # the database refuses numpy numbers
+
+
+def test_buying_after_a_fall_rides_a_gain_and_closes_when_it_gives_some_back():
+    r = Rules(side="long", after="fall", count_from=0, stop_pct=10, trail_pct=20, max_hold=9999)
+    _, d, _ = run(market([[(10, 88), (20, 150), (30, 130), (40, 119), (41, 118)]]), r)
+    assert d[0]["entry_px"] == 88 and d[0]["reason"] == "gave back" and d[0]["exit_px"] == 118
+    assert abs(d[0]["net_pct"] - (118 / 88 * .99 - 1.01) * 100) < 1e-9
+    _, d, _ = run(market([[(10, 88), (20, 79), (21, 70)]]), r)
+    assert d[0]["reason"] == "stop loss" and d[0]["exit_px"] == 70
+
+
+def test_short_gives_back():
+    _, d, _ = run(market([[(10, 112), (20, 80), (30, 97)]]), Rules(count_from=0, trail_pct=20, max_hold=9999))
+    assert d[0]["reason"] == "gave back" and d[0]["net_pct"] > 0
+
+
+def test_pounds_and_pence_mixed_up():
+    assert np.allclose(same_unit(np.array([9.0, 9.1, .091, .09, 9.0])), [9, 9.1, 9.1, 9, 9])
