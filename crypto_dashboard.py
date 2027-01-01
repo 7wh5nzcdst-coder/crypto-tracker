@@ -849,11 +849,17 @@ def _auto_form(prefix, d, fresh, short=False):
             help="Closes at the maximum hold or by hand don't start the wait, and other coins aren't affected. A change applies from the next update."))
         b1, b2 = c2.columns(2)
         out["big_loss_pct"] = b1.number_input(
-            "Big loss: more than (%)", 0.0, 1000.0, float(d.get("big_loss_pct", 15.0)), 1.0, key=f"{prefix}_bigloss",
-            help="After costs, however the short closed. The stop loss counts the price rise before costs, so closing at a 15% stop loss is a loss of a little over 15%.")
+            "Big loss: more than (%)", 0.0, 1000.0, float(d.get("big_loss_pct", 20.0)), 1.0, key=f"{prefix}_bigloss",
+            help="After costs, however the short closed. The stop loss counts the price rise before costs, so the loss after costs is a little larger.")
         out["big_loss_wait_min"] = int(round(60 * b2.number_input(
             "...then leave that coin alone for (hours, 0 = off)", 0.0, 720.0, float(d.get("big_loss_wait_min", 1440)) / 60, 1.0, key=f"{prefix}_bigwait",
             help="Used instead of the shorter wait above, and other coins aren't affected.")))
+        out["twice_within_min"] = int(round(60 * b1.number_input(
+            "Two losses on a coin within (hours)", 0.5, 168.0, float(d.get("twice_within_min", 360)) / 60, 0.5, key=f"{prefix}_twicein",
+            help="Counts shorts closed at any loss after costs, from one close to the next.")))
+        out["twice_wait_min"] = int(round(60 * b2.number_input(
+            "...then leave it alone for (hours, 0 = off)", 0.0, 720.0, float(d.get("twice_wait_min", 1440)) / 60, 1.0, key=f"{prefix}_twicewait",
+            help="Counted from the second loss.")))
     out["retune_every_hours"] = c3.number_input(
         "Re-tune every (hours)", 1.0, 720.0, float(d["retune_every_hours"]), 1.0, key=f"{prefix}_retune")
     out["min_improvement_day"] = c3.number_input(
@@ -1181,6 +1187,7 @@ def _recommender_view(prefix, short=False):
                         f"{p_['exit_after_non_rises']} non-{'falling' if short else 'rising'} bar(s), or {p_['max_hold']} bars (0 = off).")
                         + (f" After a stop loss or a failed count it waits {auto.span(p_['stop_wait'])} before {'shorting' if short else 'buying'} that coin again." if p_.get("stop_wait") else "")
                         + (f" After losing more than {p_['big_loss']:g}% on a coin it waits {auto.span(p_['big_loss_wait'])}." if p_.get("big_loss_wait") else "")
+                        + (f" After two losses on a coin within {auto.span(p_['twice_within'])} it waits {auto.span(p_['twice_wait'])}." if p_.get("twice_wait") else "")
                     )
                 _fm = s.get("follow_mode", "all"); _fc = s.get("follow_coins", [])
                 st.caption("Following: " + ("all coins that pass the filters" if _fm == "all" else

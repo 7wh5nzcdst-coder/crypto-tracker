@@ -32,7 +32,7 @@ import numpy as np
 import pandas as pd
 
 from paper_trading import (
-    BTC_PAIRS, CHECKS_ONLY, SPACE, Params, advance_account, apply_follow, gbp_factor, new_account, optimise, pick_universe,
+    BTC_PAIRS, CHECKS_ONLY, SPACE, Params, advance_account, apply_follow, gbp_factor, new_account, note_loss, optimise, pick_universe,
     score_params, set_places,
 )
 
@@ -78,7 +78,8 @@ DEFAULTS = {
     "force_retune": False, "last_retune_at": None,
     "universe": [], "last_suggestion": None,
     "side": "long", "borrow_pct": 0.0,   # see SHORT_DEFAULTS
-    "big_loss_pct": 15.0, "big_loss_wait_min": 0,   # leave a coin alone this long after losing more than this % net on it (0 = off)
+    "big_loss_pct": 20.0, "big_loss_wait_min": 0,   # leave a coin alone this long after losing more than this % net on it (0 = off)
+    "twice_within_min": 6 * 60, "twice_wait_min": 0,   # leave a coin alone this long after two losses this close together (0 = off)
     "stop_wait_min": 0,              # minutes to leave a coin alone after a close in WAIT_AFTER (0 = off)
 }
 
@@ -91,7 +92,7 @@ SHORT_PARAMS = {
 SHORT_DEFAULTS = {
     **DEFAULTS, "side": "short",
     "borrow_pct": 0.02,              # of the position, at opening and every 4 hours (about Kraken's margin fee)
-    "stop_wait_min": 60, "big_loss_wait_min": 24 * 60,
+    "stop_wait_min": 60, "big_loss_wait_min": 24 * 60, "twice_wait_min": 24 * 60,
     "slots": 20,                     # the loss on a short has no limit, so keep each position a small part of the reserve
     "lock_params": True, "manual_params": SHORT_PARAMS,
 }
@@ -968,8 +969,8 @@ def _apply_pick(store, s, pick, now):
 
 def waits(s):
     """The waits before opening a coin again after it went the wrong way or lost a lot, as thresholds."""
-    return {"stop_wait": math.ceil(float(s.get("stop_wait_min") or 0) / 5), "big_loss": float(s.get("big_loss_pct") or 0),
-            "big_loss_wait": math.ceil(float(s.get("big_loss_wait_min") or 0) / 5)}
+    bars = {k: math.ceil(float(s.get(k + "_min") or 0) / 5) for k in ("stop_wait", "big_loss_wait", "twice_within", "twice_wait")}
+    return {**bars, "big_loss": float(s.get("big_loss_pct") or 0)}
 
 
 def _base_params(s):
@@ -1057,7 +1058,8 @@ def _ask_peak(store, s, acct, now):
     return True
 
 
-COPIED = ("borrow_pct", "stop_wait_min", "big_loss_pct", "big_loss_wait_min", "entry_delay", "fee_pct", "default_spread_pct")
+COPIED = ("borrow_pct", "stop_wait_min", "big_loss_pct", "big_loss_wait_min", "twice_within_min", "twice_wait_min",
+          "entry_delay", "fee_pct", "default_spread_pct")
 
 
 def update_settings(store, **kv):
@@ -1266,9 +1268,11 @@ def step(store, load_close, load_spreads, now=None, force_retune=False, log=prin
         out["state"] = s["status"]
         return out
 
-    if "losses" not in acct:                                          # an account from before losses were noted
-        past = store.trades(int(s["run_id"]))
-        acct["losses"] = {r.coin: [r.exit_ts, float(r.net_pct)] for r in past.sort_values("exit_ts").itertuples() if r.net_pct < 0}
+    if "losses" not in acct or any(len(x) < 3 for x in acct["losses"].values()):   # an account from before these were noted
+        acct["losses"] = {}
+        for r in store.trades(int(s["run_id"])).sort_values("exit_ts").itertuples():
+            if r.net_pct < 0:
+                note_loss(acct["losses"], r.coin, r.exit_ts, float(r.net_pct))
 
     # Read only what this update can use: coins held, coins that could be bought on the new bars,
     # and the Bitcoin prices that give the exchange rates, with enough earlier bars to measure a run of rises.

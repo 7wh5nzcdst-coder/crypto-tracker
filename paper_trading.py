@@ -80,6 +80,9 @@ class Params:
     # --- after losing more than big_loss % NET on a coin, however it closed, leave it alone for big_loss_wait bars (0 = off)
     big_loss: float = 0.0
     big_loss_wait: int = 0
+    # --- after two closes at any NET loss on a coin within twice_within bars, leave it alone for twice_wait bars (0 = off)
+    twice_within: int = 0
+    twice_wait: int = 0
     # --- universe
     min_price: float = 0.0           # skip coins priced below this £ now or at the start of the data (0 = off)
     # --- reserve cap (0 = no limit)
@@ -139,6 +142,22 @@ def failed_check(p, bars, net, last):
     if bars == p.check_bars:
         return None if net >= p.check_profit else "missed first target"
     return None if net >= last + p.step_profit else "missed next target"
+
+
+def note_loss(losses, coin, when, net):
+    """Remember a coin's latest losing close as [when, net %, when the one before it was]."""
+    losses[coin] = [when, net, losses[coin][0] if coin in losses else None]
+
+
+def loss_wait(p, lost, now):
+    """Is this coin still being left alone because of its latest losses?"""
+    if not lost:
+        return False
+    at, bar = pd.Timestamp(lost[0]), pd.Timedelta(minutes=5)
+    big = p.big_loss_wait and lost[1] < -p.big_loss and now < at + p.big_loss_wait * bar
+    twice = (p.twice_wait and len(lost) > 2 and lost[2] is not None and at - pd.Timestamp(lost[2]) <= p.twice_within * bar
+             and now < at + p.twice_wait * bar)
+    return bool(big or twice)
 
 
 def count_move(tally, now, before, side="long"):
@@ -612,7 +631,7 @@ def fast_trades(cache, spreads, p):
         if not len(cands):
             continue
         sp = spreads.get(coin, p.default_spread_pct) / 100
-        k = 0
+        k, lost_at = 0, None
         while k < len(cands):
             e = int(cands[k]) + p.entry_delay
             if e > n - 1:
@@ -650,6 +669,10 @@ def fast_trades(cache, spreads, p):
                 free = max(free, exit_i + p.stop_wait - p.entry_delay)
             if p.big_loss_wait and reason != "open" and net * 100 < -p.big_loss:
                 free = max(free, exit_i + p.big_loss_wait - p.entry_delay)
+            if reason != "open" and net < 0:
+                if p.twice_wait and lost_at is not None and exit_i - lost_at <= p.twice_within:
+                    free = max(free, exit_i + p.twice_wait - p.entry_delay)
+                lost_at = exit_i
             k = int(np.searchsorted(cands, free))
     return {
         "e": np.array(E, dtype=int), "x": np.array(X, dtype=int), "gross": np.array(G),
@@ -1083,7 +1106,7 @@ def advance_account(acct, close, spreads, schedule, floor_pct=0.0, basis="start"
         if why in WAIT_AFTER:
             acct.setdefault("stop_ts", {})[pos["coin"]] = ts[t].isoformat()
         if net < 0:
-            acct.setdefault("losses", {})[pos["coin"]] = [ts[t].isoformat(), net]
+            note_loss(acct.setdefault("losses", {}), pos["coin"], ts[t].isoformat(), net)
         c = cache[pos["coin"]]["c"]
         new_trades.append({
             "coin": pos["coin"], "entry_ts": pos["entry_ts"], "exit_ts": ts[t].isoformat(),
@@ -1169,9 +1192,8 @@ def advance_account(acct, close, spreads, schedule, floor_pct=0.0, basis="start"
                 wait, stopped = segs[si][2].stop_wait, acct.get("stop_ts", {}).get(coin)
                 if wait and stopped and ts[t] < pd.Timestamp(stopped) + pd.Timedelta(minutes=5 * wait):
                     continue                                       # it went the wrong way too recently
-                wait, lost = segs[si][2].big_loss_wait, acct.get("losses", {}).get(coin)
-                if wait and lost and lost[1] < -segs[si][2].big_loss and ts[t] < pd.Timestamp(lost[0]) + pd.Timedelta(minutes=5 * wait):
-                    continue                                       # it lost too much too recently
+                if loss_wait(segs[si][2], acct.get("losses", {}).get(coin), ts[t]):
+                    continue                                       # it lost too much, or twice, too recently
                 if len(acct["open"]) >= acct["slots"]:
                     acct["blocked"] += 1
                     if coin not in turned:
