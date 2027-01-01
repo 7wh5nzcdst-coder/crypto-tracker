@@ -842,6 +842,11 @@ def _auto_form(prefix, d, fresh, short=False):
     if (out["stop_buy_pct"] and out["sell_all_pct"] and out["stop_buy_basis"] == out["sell_all_basis"]
             and out["stop_buy_pct"] <= out["sell_all_pct"]):
         c2.warning("Rule 1 should sit above rule 2, otherwise it never trips first.")
+    if short:
+        out["stop_wait_min"] = int(c2.number_input(
+            "After a stop loss or too many rises, wait before shorting that coin again (minutes, 0 = off)", 0, 2880, int(d.get("stop_wait_min", 60)), 5,
+            key=f"{prefix}_stopwait",
+            help="Closes at the maximum hold or by hand don't start the wait, and other coins aren't affected. A change applies within about an hour."))
     out["retune_every_hours"] = c3.number_input(
         "Re-tune every (hours)", 1.0, 720.0, float(d["retune_every_hours"]), 1.0, key=f"{prefix}_retune")
     out["min_improvement_day"] = c3.number_input(
@@ -1167,6 +1172,7 @@ def _recommender_view(prefix, short=False):
                         f"{'Buy back' if short else 'Sell'} at the first of: take profit {p_['take_profit']:g}% net of costs, stop loss {p_['stop_loss']:g}%, "
                         + (f"under {p_['count_share']:g}% of its price moves since opening being {'falls' if short else 'rises'} (counted from {auto.span(p_['count_from'])}), " if p_.get("count_from") else "") +
                         f"{p_['exit_after_non_rises']} non-{'falling' if short else 'rising'} bar(s), or {p_['max_hold']} bars (0 = off).")
+                        + (f" After a stop loss or a failed count it waits {auto.span(p_['stop_wait'])} before {'shorting' if short else 'buying'} that coin again." if p_.get("stop_wait") else "")
                     )
                 _fm = s.get("follow_mode", "all"); _fc = s.get("follow_coins", [])
                 st.caption("Following: " + ("all coins that pass the filters" if _fm == "all" else

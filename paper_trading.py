@@ -75,6 +75,8 @@ class Params:
     #     opening went the position's way. Only their direction counts, not their size; unchanged bars are ignored
     count_from: int = 0              # 0 = off
     count_share: float = 50.0
+    # --- after a close for a reason in WAIT_AFTER, leave that coin alone for this many bars before opening it again (0 = off)
+    stop_wait: int = 0
     # --- universe
     min_price: float = 0.0           # skip coins priced below this £ now or at the start of the data (0 = off)
     # --- reserve cap (0 = no limit)
@@ -95,6 +97,7 @@ class Params:
         return asdict(self)
 
 
+WAIT_AFTER = ("stop loss", "count turned")   # the price went the wrong way: too far, or in most of its moves
 ROLLOVER_BARS = 48               # 4 hours between borrowing charges
 
 
@@ -640,6 +643,8 @@ def fast_trades(cache, spreads, p):
             E.append(e); X.append(exit_i); G.append(price_gain(entry, c[exit_i], p.side))
             NET.append(net * 100); OPEN.append(reason == "open")
             free = n if reason == "open" else exit_i + 1
+            if reason in WAIT_AFTER:
+                free = max(free, exit_i + p.stop_wait - p.entry_delay)
             k = int(np.searchsorted(cands, free))
     return {
         "e": np.array(E, dtype=int), "x": np.array(X, dtype=int), "gross": np.array(G),
@@ -1070,6 +1075,8 @@ def advance_account(acct, close, spreads, schedule, floor_pct=0.0, basis="start"
         net = (mark(pos, t) - 1) * 100
         acct["realised"] += pos["stake"] * net / 100
         acct["free_ts"][pos["coin"]] = ts[t].isoformat()
+        if why in WAIT_AFTER:
+            acct.setdefault("stop_ts", {})[pos["coin"]] = ts[t].isoformat()
         c = cache[pos["coin"]]["c"]
         new_trades.append({
             "coin": pos["coin"], "entry_ts": pos["entry_ts"], "exit_ts": ts[t].isoformat(),
@@ -1152,6 +1159,9 @@ def advance_account(acct, close, spreads, schedule, floor_pct=0.0, basis="start"
             for coin, sig, si in sorted(by_bar.get(t, []), key=lambda r: (-cache[r[0]]["streak"][r[1]], r[0])):
                 if coin in held or (coin in acct["free_ts"] and ts[sig] <= pd.Timestamp(acct["free_ts"][coin]).tz_convert(ts.tz)):
                     continue
+                wait, stopped = segs[si][2].stop_wait, acct.get("stop_ts", {}).get(coin)
+                if wait and stopped and ts[t] < pd.Timestamp(stopped) + pd.Timedelta(minutes=5 * wait):
+                    continue                                       # it went the wrong way too recently
                 if len(acct["open"]) >= acct["slots"]:
                     acct["blocked"] += 1
                     if coin not in turned:

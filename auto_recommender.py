@@ -77,6 +77,7 @@ DEFAULTS = {
     "force_retune": False, "last_retune_at": None,
     "universe": [], "last_suggestion": None,
     "side": "long", "borrow_pct": 0.0,   # see SHORT_DEFAULTS
+    "stop_wait_min": 0,              # minutes to leave a coin alone after a close in WAIT_AFTER (0 = off)
 }
 
 # Thresholds the shorting copy starts with, tested on a year of Binance prices (December 2025 to
@@ -88,6 +89,7 @@ SHORT_PARAMS = {
 SHORT_DEFAULTS = {
     **DEFAULTS, "side": "short",
     "borrow_pct": 0.02,              # of the position, at opening and every 4 hours (about Kraken's margin fee)
+    "stop_wait_min": 60,
     "slots": 20,                     # the loss on a short has no limit, so keep each position a small part of the reserve
     "lock_params": True, "manual_params": SHORT_PARAMS,
 }
@@ -962,9 +964,15 @@ def _apply_pick(store, s, pick, now):
     store.put_settings(s)
 
 
+def wait_bars(s):
+    """The wait before opening a coin again after it went the wrong way, in bars."""
+    return math.ceil(float(s.get("stop_wait_min") or 0) / 5)
+
+
 def _base_params(s):
     return Params(**CHECKS_ONLY, entry_delay=int(s["entry_delay"]), fee_pct=float(s["fee_pct"]), default_spread_pct=float(s["default_spread_pct"]),
-                  side=s.get("side", "long"), borrow_pct=float(s.get("borrow_pct", 0.0)))
+                  side=s.get("side", "long"), borrow_pct=float(s.get("borrow_pct", 0.0)),
+                  stop_wait=wait_bars(s))
 
 
 # ------------------------------------------------- the most coins held at once, and the stake
@@ -1152,7 +1160,7 @@ def manual_params(s):
     p = Params.from_dict(s["manual_params"])
     p.rise_bars = min(int(p.rise_bars), MAX_RISE_BARS)
     if s.get("side") == "short":
-        p.side, p.borrow_pct = "short", float(s["borrow_pct"])
+        p.side, p.borrow_pct, p.stop_wait = "short", float(s["borrow_pct"]), wait_bars(s)
         p.entry_delay, p.fee_pct, p.default_spread_pct = int(s["entry_delay"]), float(s["fee_pct"]), float(s["default_spread_pct"])
         if not p.stop_loss:                  # a short is never held without one
             p.stop_loss = SHORT_PARAMS["stop_loss"]
