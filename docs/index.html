@@ -278,6 +278,7 @@ function ruleLists(p, isShort) {                   // the opening and closing ru
   const buy = p.rise_bars ? [[`Price rise within ${mins(p.rise_bars)}`, gain]]
     : [["Rises in a row", `${p.min_streak} or more (${mins(p.min_streak)})`], ["Gain over those rises", gain]];
   if (p.stop_wait) buy.push([`Wait before ${isShort ? "shorting" : "buying"} a coin again after the loss limit${p.count_from ? ` or too many ${isShort ? "rises" : "falls"}` : ""}`, mins(p.stop_wait)]);
+  if (p.big_loss_wait) buy.push([`Wait after losing more than ${pct(p.big_loss)} on a coin`, mins(p.big_loss_wait)]);
   const sell = [];
   if (p.take_profit) sell.push(["Profit after costs reaches", pct(p.take_profit)]);
   if (p.stop_loss) sell.push([isShort ? "Price rises by another" : "Price falls by", pct(p.stop_loss)]);

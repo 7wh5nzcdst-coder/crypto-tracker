@@ -77,6 +77,9 @@ class Params:
     count_share: float = 50.0
     # --- after a close for a reason in WAIT_AFTER, leave that coin alone for this many bars before opening it again (0 = off)
     stop_wait: int = 0
+    # --- after losing more than big_loss % NET on a coin, however it closed, leave it alone for big_loss_wait bars (0 = off)
+    big_loss: float = 0.0
+    big_loss_wait: int = 0
     # --- universe
     min_price: float = 0.0           # skip coins priced below this £ now or at the start of the data (0 = off)
     # --- reserve cap (0 = no limit)
@@ -645,6 +648,8 @@ def fast_trades(cache, spreads, p):
             free = n if reason == "open" else exit_i + 1
             if reason in WAIT_AFTER:
                 free = max(free, exit_i + p.stop_wait - p.entry_delay)
+            if p.big_loss_wait and reason != "open" and net * 100 < -p.big_loss:
+                free = max(free, exit_i + p.big_loss_wait - p.entry_delay)
             k = int(np.searchsorted(cands, free))
     return {
         "e": np.array(E, dtype=int), "x": np.array(X, dtype=int), "gross": np.array(G),
@@ -1077,6 +1082,8 @@ def advance_account(acct, close, spreads, schedule, floor_pct=0.0, basis="start"
         acct["free_ts"][pos["coin"]] = ts[t].isoformat()
         if why in WAIT_AFTER:
             acct.setdefault("stop_ts", {})[pos["coin"]] = ts[t].isoformat()
+        if net < 0:
+            acct.setdefault("losses", {})[pos["coin"]] = [ts[t].isoformat(), net]
         c = cache[pos["coin"]]["c"]
         new_trades.append({
             "coin": pos["coin"], "entry_ts": pos["entry_ts"], "exit_ts": ts[t].isoformat(),
@@ -1162,6 +1169,9 @@ def advance_account(acct, close, spreads, schedule, floor_pct=0.0, basis="start"
                 wait, stopped = segs[si][2].stop_wait, acct.get("stop_ts", {}).get(coin)
                 if wait and stopped and ts[t] < pd.Timestamp(stopped) + pd.Timedelta(minutes=5 * wait):
                     continue                                       # it went the wrong way too recently
+                wait, lost = segs[si][2].big_loss_wait, acct.get("losses", {}).get(coin)
+                if wait and lost and lost[1] < -segs[si][2].big_loss and ts[t] < pd.Timestamp(lost[0]) + pd.Timedelta(minutes=5 * wait):
+                    continue                                       # it lost too much too recently
                 if len(acct["open"]) >= acct["slots"]:
                     acct["blocked"] += 1
                     if coin not in turned:

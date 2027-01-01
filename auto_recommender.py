@@ -26,6 +26,7 @@ There are two of these, each with its own settings, reserve and trades:
 import json
 import math
 import os
+from dataclasses import replace
 
 import numpy as np
 import pandas as pd
@@ -77,6 +78,7 @@ DEFAULTS = {
     "force_retune": False, "last_retune_at": None,
     "universe": [], "last_suggestion": None,
     "side": "long", "borrow_pct": 0.0,   # see SHORT_DEFAULTS
+    "big_loss_pct": 15.0, "big_loss_wait_min": 0,   # leave a coin alone this long after losing more than this % net on it (0 = off)
     "stop_wait_min": 0,              # minutes to leave a coin alone after a close in WAIT_AFTER (0 = off)
 }
 
@@ -89,7 +91,7 @@ SHORT_PARAMS = {
 SHORT_DEFAULTS = {
     **DEFAULTS, "side": "short",
     "borrow_pct": 0.02,              # of the position, at opening and every 4 hours (about Kraken's margin fee)
-    "stop_wait_min": 60,
+    "stop_wait_min": 60, "big_loss_wait_min": 24 * 60,
     "slots": 20,                     # the loss on a short has no limit, so keep each position a small part of the reserve
     "lock_params": True, "manual_params": SHORT_PARAMS,
 }
@@ -964,15 +966,16 @@ def _apply_pick(store, s, pick, now):
     store.put_settings(s)
 
 
-def wait_bars(s):
-    """The wait before opening a coin again after it went the wrong way, in bars."""
-    return math.ceil(float(s.get("stop_wait_min") or 0) / 5)
+def waits(s):
+    """The waits before opening a coin again after it went the wrong way or lost a lot, as thresholds."""
+    return {"stop_wait": math.ceil(float(s.get("stop_wait_min") or 0) / 5), "big_loss": float(s.get("big_loss_pct") or 0),
+            "big_loss_wait": math.ceil(float(s.get("big_loss_wait_min") or 0) / 5)}
 
 
 def _base_params(s):
     return Params(**CHECKS_ONLY, entry_delay=int(s["entry_delay"]), fee_pct=float(s["fee_pct"]), default_spread_pct=float(s["default_spread_pct"]),
                   side=s.get("side", "long"), borrow_pct=float(s.get("borrow_pct", 0.0)),
-                  stop_wait=wait_bars(s))
+                  **waits(s))
 
 
 # ------------------------------------------------- the most coins held at once, and the stake
@@ -1054,9 +1057,16 @@ def _ask_peak(store, s, acct, now):
     return True
 
 
+COPIED = ("borrow_pct", "stop_wait_min", "big_loss_pct", "big_loss_wait_min", "entry_delay", "fee_pct", "default_spread_pct")
+
+
 def update_settings(store, **kv):
     s = store.get_settings()
-    s.update({k: v for k, v in kv.items() if k in DEFAULTS})
+    new = {k: v for k, v in kv.items() if k in DEFAULTS}
+    if (s.get("side") == "short" and s["status"] == "running" and s["lock_params"] and s["manual_params"]
+            and any(k in new and new[k] != s.get(k) for k in COPIED)):
+        s["manual_pending"] = True                 # locked thresholds carry a copy of these, so write them out again
+    s.update(new)
     store.put_settings(s)
     return s
 
@@ -1160,7 +1170,7 @@ def manual_params(s):
     p = Params.from_dict(s["manual_params"])
     p.rise_bars = min(int(p.rise_bars), MAX_RISE_BARS)
     if s.get("side") == "short":
-        p.side, p.borrow_pct, p.stop_wait = "short", float(s["borrow_pct"]), wait_bars(s)
+        p = replace(p, side="short", borrow_pct=float(s["borrow_pct"]), **waits(s))
         p.entry_delay, p.fee_pct, p.default_spread_pct = int(s["entry_delay"]), float(s["fee_pct"]), float(s["default_spread_pct"])
         if not p.stop_loss:                  # a short is never held without one
             p.stop_loss = SHORT_PARAMS["stop_loss"]
@@ -1255,6 +1265,10 @@ def step(store, load_close, load_spreads, now=None, force_retune=False, log=prin
     if acct is None:
         out["state"] = s["status"]
         return out
+
+    if "losses" not in acct:                                          # an account from before losses were noted
+        past = store.trades(int(s["run_id"]))
+        acct["losses"] = {r.coin: [r.exit_ts, float(r.net_pct)] for r in past.sort_values("exit_ts").itertuples() if r.net_pct < 0}
 
     # Read only what this update can use: coins held, coins that could be bought on the new bars,
     # and the Bitcoin prices that give the exchange rates, with enough earlier bars to measure a run of rises.
